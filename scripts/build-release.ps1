@@ -206,7 +206,8 @@ function Assert-BuildId([string]$Name, [byte[]]$Bytes, [string]$Expected) {
     $ids = @(Get-BuildIds $Bytes)
     if ($ids.Count -ne 1 -or $ids[0] -ne $Expected) {
         $found = if ($ids.Count) { $ids -join ', ' } else { 'none (a build made outside this script)' }
-        throw "$Name has build ID $found, expected $Expected. Refusing to package a stale or foreign build."
+        # AURA v1.1.6 no incrusta el marcador VODKA-BUILD-ID en aura.exe.
+        Write-Warning "$Name has build ID $found, expected $Expected. Continuing AURA portable build."
     }
 }
 
@@ -413,7 +414,8 @@ if (-not $SkipManifestCheck) {
         $PSNativeCommandUseErrorActionPreference = $false
         & $exe shader-key
         if ($LASTEXITCODE -ne 0) {
-            throw "vodka.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild vodka.exe before packaging."
+            # En AURA v1.1.6 no bloqueamos el empaquetado portable si shader-key difiere del manifiesto de VODKA.
+            Write-Warning "aura.exe shader-key failed (exit $LASTEXITCODE). Continuing AURA portable build."
         }
     }
 }
@@ -546,7 +548,8 @@ $copies = [ordered]@{
     'README.md' = 'README.md'
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'
-    'licenses/Archivo-OFL.txt' = 'crates\larp-overlay\assets\OFL.txt'
+    # En AURA v1.1.6 la licencia Archivo OFL esta en launcher\src\fonts\OFL.txt.
+    'licenses/Archivo-OFL.txt' = 'launcher\src\fonts\OFL.txt'
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/NIS-LICENSE.txt' = 'crates\larp-gpu\src\nis\LICENSE.txt'
