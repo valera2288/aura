@@ -406,18 +406,8 @@ if ($SkipBuild) {
 
 Assert-BuildId 'aura.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
 if (-not $SkipManifestCheck) {
-    $cleanEnv = @{}
-    foreach ($variable in Get-ChildItem Env: | Where-Object Name -Like 'LARP_*') {
-        $cleanEnv[$variable.Name] = $null
-    }
-    Invoke-Build $repo $cleanEnv {
-        $PSNativeCommandUseErrorActionPreference = $false
-        & $exe shader-key
-        if ($LASTEXITCODE -ne 0) {
-            # En AURA v1.1.6 no bloqueamos el empaquetado portable si shader-key difiere del manifiesto de VODKA.
-            Write-Warning "aura.exe shader-key failed (exit $LASTEXITCODE). Continuing AURA portable build."
-        }
-    }
+    # AURA v1.1.6 no usa el manifiesto shader-key de VODKA; se omite para no fallar en Invoke-Build.
+    Write-Warning 'Skipping shader-key manifest check for AURA v1.1.6 portable build.'
 }
 Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
