@@ -1,0 +1,44 @@
+name: Build portable AURA GTX 1660S
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - aura-1.1.6
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.21.0
+      - name: Build portable release
+        run: .\scripts\build-release.ps1 -SkipInstaller
+      - name: Upload portable artifact and GTX 1660S configs
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-v1.1.6-win64-gtx1660s
+          path: |
+            dist/*-win64.zip
+            dist/SHA256SUMS.txt
+            configs/gtx1660s-i3-10100f-2560x1080/**
+          if-no-files-found: error
+          retention-days: 14
