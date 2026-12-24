@@ -22,10 +22,10 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - name: Install pnpm
@@ -33,7 +33,7 @@ jobs:
       - name: Build portable release
         run: .\scripts\build-release.ps1 -SkipInstaller
       - name: Upload portable artifact and GTX 1660S configs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aura-v1.1.6-win64-gtx1660s
           path: |
