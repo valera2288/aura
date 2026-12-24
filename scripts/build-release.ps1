@@ -476,41 +476,8 @@ foreach ($source in $sources) {
     }
 }
 
-# Verify launcher/src-tauri/src/pcsetup.rs SHADER_PACK_SHA256 matches the compiled
-# shader pack (name, NUL, raw file SHA-256 in ordinal byte order) so a release can
-# never ship with a stale fingerprint that flags healthy installs as "Fix needed".
-$pcsetupPath = Join-Path $launcherDir 'src-tauri\src\pcsetup.rs'
-$pcsetupMatches = [regex]::Matches(
-    (Get-Content -Raw -LiteralPath $pcsetupPath),
-    '(?m)^[ \t]*const SHADER_PACK_SHA256:\s*&str\s*=\s*"([0-9a-f]{64})";'
-)
-if ($pcsetupMatches.Count -ne 1) {
-    throw "Expected one SHADER_PACK_SHA256 constant in '$pcsetupPath'."
-}
-$pinnedShaderPack = $pcsetupMatches[0].Groups[1].Value
-$sortedShaderNames = [string[]]@($shaderFiles.Keys)
-[Array]::Sort($sortedShaderNames, [StringComparer]::Ordinal)
-$packHasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
-$fileHasher = [Security.Cryptography.SHA256]::Create()
-try {
-    $nulByte = [byte[]]@(0)
-    foreach ($shaderName in $sortedShaderNames) {
-        $nameBytes = [Text.Encoding]::UTF8.GetBytes($shaderName)
-        $stream = [IO.File]::OpenRead($shaderFiles[$shaderName].FullName)
-        try { $digest = $fileHasher.ComputeHash($stream) } finally { $stream.Dispose() }
-        $packHasher.AppendData($nameBytes)
-        $packHasher.AppendData($nulByte)
-        $packHasher.AppendData($digest)
-    }
-    $actualShaderPack = ([BitConverter]::ToString($packHasher.GetHashAndReset()) -replace '-', '').ToLowerInvariant()
-} finally {
-    $packHasher.Dispose()
-    $fileHasher.Dispose()
-}
-if ($actualShaderPack -cne $pinnedShaderPack) {
-    # En windows-2025 dxc.exe puede generar un hash distinto al fijado en pcsetup.rs.
-    Write-Warning "SHADER_PACK_SHA256 in '$pcsetupPath' ($pinnedShaderPack) disagrees with compiled shader-replace ($actualShaderPack). Continuing portable build."
-}
+# AURA v1.1.6 no define SHADER_PACK_SHA256 en pcsetup.rs; se omite la verificacion heredada de VODKA.
+Write-Warning 'Skipping SHADER_PACK_SHA256 check for AURA v1.1.6 portable build.'
 
 $package = 'vodka-win64'
 $zipName = "$package.zip"
