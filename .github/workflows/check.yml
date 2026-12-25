@@ -1,6 +1,9 @@
 name: Windows checks
 
 on:
+  push:
+    branches:
+      - aura-engine
   pull_request:
     paths-ignore:
       - '**/*.md'
@@ -18,7 +21,7 @@ concurrency:
 jobs:
   check:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: powershell
@@ -35,3 +38,13 @@ jobs:
         run: npm install --global pnpm@11.21.0
       - name: Check runtime and launcher
         run: .\scripts\check.ps1
+      - name: Build release aura.exe
+        run: |
+          cargo build --release --locked -p larp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Force target\release\larp.exe target\release\aura.exe
+      - name: Upload aura.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-windows-x64
+          path: target/release/aura.exe
