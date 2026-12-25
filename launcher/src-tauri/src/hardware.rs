@@ -58,16 +58,19 @@ pub fn detect() -> Hardware {
                     .find(|(_, desc)| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
             })
     };
-    let (display_width, display_height) = adapter
-        .as_ref()
-        .and_then(|(ad, _)| {
-            // SAFETY: EnumOutputs(0) consulta el monitor principal sin usar Direct3D12.
-            let desc = unsafe { ad.EnumOutputs(0).ok()?.GetDesc().ok()? };
-            let r = desc.DesktopCoordinates;
-            (r.right > r.left && r.bottom > r.top)
-                .then_some(((r.right - r.left) as u32, (r.bottom - r.top) as u32))
-        })
-        .map_or((None, None), |(w, h)| (Some(w), Some(h)));
+    let (display_width, display_height) = {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetSystemMetrics(index: i32) -> i32;
+        }
+        // SAFETY: consulta simple de dimensiones del monitor principal sin anadir features ni dependencias.
+        let (w, h) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) };
+        if w > 0 && h > 0 {
+            (Some(w as u32), Some(h as u32))
+        } else {
+            (None, None)
+        }
+    };
     let mut mem = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
