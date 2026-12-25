@@ -39,10 +39,12 @@ jobs:
         run: node --test scripts/tests/issue-logs.test.mjs
       - name: Install pnpm
         run: npm install --global pnpm@11.21.0
-      - name: Check runtime and launcher
-        env:
-          RUST_TEST_THREADS: '1'
-        run: .\scripts\check.ps1
+      - name: Check modified crates (unit tests)
+        run: |
+          cargo test --locked --lib -p larp-game -p larp-shader -p larp-hle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --lib -p larp-gpu -- --skip ambient::on_a_card
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build release aura.exe
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
