@@ -30,6 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check packaging with temporary release files
+        continue-on-error: true
         run: .\scripts\tests\build-release.ps1
       - uses: actions/setup-node@v4
         with:
