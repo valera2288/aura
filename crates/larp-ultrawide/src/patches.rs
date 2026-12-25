@@ -204,7 +204,7 @@ fn pool_px(o: &Options) -> Option<u64> {
 
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
 /// rectangle, camera aspect (3D and cutscenes), FOV aspect factor.
-fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, hosted: bool, center_hud_16_9: bool, read: Read) -> Option<Vec<Patch>> {
+fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, hosted: bool, read: Read) -> Option<Vec<Patch>> {
     let (w, h) = (rx as f64, ry as f64);
     let mut p: Vec<Patch> = Vec::new();
     for i in 0..5usize {
@@ -308,10 +308,8 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     p.push((SCREEN_RECT, expected_sr, rel(0xA9438CC, SCREEN_RECT_END).to_vec()));
     // The pixel size the UI scales by (1/w, 1/h at 0xA9E8890) is also taken from the 4K size when a flag is set.
     p.push((0x1F77FC8, rel(0xA9438CC, 0x1F77FCC).to_vec(), rel(0xA9438EC, 0x1F77FCC).to_vec()));
-    // Past 16:9 this writes a narrowed centered window (0x7659A3C/44) for the UI; skip it unless centered HUD is requested.
-    if !center_hud_16_9 {
-        p.push((0x32BE289, hex("762c"), hex("eb2c")));
-    }
+    // Past 16:9 this writes a narrowed centered window (0x7659A3C/44) for the UI; always skip it (jbe -> jmp).
+    p.push((0x32BE289, hex("762c"), hex("eb2c")));
     p.push((0x1F77FD7, rel(0xA9438D0, 0x1F77FDB).to_vec(), rel(0xA9438F0, 0x1F77FDB).to_vec()));
     // Series S only (flag +0xa9438f4): the UI plane's target, sized from the 4K slot. The UI draws into it 1:1 at the
     // UI size (output * K), so it gets that size; the output size here drew the HUD K times larger, minimap cut off.
@@ -852,7 +850,7 @@ pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
     let mut p = Vec::new();
     if let Some(res) = o.res {
         let ui = ui_size(o).unwrap_or(res);
-        p.extend(resolution(res, ui, pool_px(o), o.hosted, o.center_hud_16_9, read).ok_or_else(Vec::new)?);
+        p.extend(resolution(res, ui, pool_px(o), o.hosted, read).ok_or_else(Vec::new)?);
     }
     if let Some(scale) = o.fov {
         p.extend(fov(scale, read).ok_or_else(Vec::new)?);
@@ -1064,71 +1062,6 @@ impl Gate {
 
 /// The gate of this process's patcher.
 pub(crate) static GATE: Gate = Gate::new();
-
-/// Parchea de forma sincrona la imagen mapeada en `base` antes de iniciar el hilo principal.
-pub fn patch_image(base: usize, o: &Options) -> bool {
-    if !wanted(o) {
-        let _ = GATE.settle();
-        return false;
-    }
-    let read = |rva: usize, n: usize| -> Option<Vec<u8>> { peek(base + rva, n) };
-    let Some(id) = image_id(&read).filter(|id| id.1 >= GAME_MIN_SIZE) else {
-        eprintln!("uw: patch_image: invalid game image header at {base:#x}");
-        let _ = GATE.settle();
-        return false;
-    };
-    if !is_game_image(id, &read) || !version_ok(o, id) {
-        let _ = GATE.settle();
-        return false;
-    }
-    let hud_at = if hud_k(o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
-        alloc_near(base, &read, HUD_MEM).map(|m| m - base)
-    } else {
-        None
-    };
-    let pages_at = if !o.hosted && pool_px(o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000")) {
-        alloc_near(base, &read, PAGES_MEM).map(|m| m - base)
-    } else {
-        None
-    };
-    let native = o.disable_upscaling != DisableUpscaling::Off || full_render_scale(&read).is_some_and(|p| p.is_empty());
-    let mut extra = memory_only(o, hud_at, pages_at);
-    extra.extend(lighting(o, native, tiles::create_device as *const () as u64));
-    let extra_bad = differing(&extra, &read);
-    let list = patch_list(o, &read).map(|mut l| {
-        if extra_bad.is_empty() {
-            l.extend(extra);
-        } else {
-            eprintln!("uw: game code differs at {}; HUD scale, menu and page pool patches left out", offsets(&extra_bad));
-        }
-        l
-    });
-    match list {
-        Ok(list) => {
-            if !GATE.begin() {
-                eprintln!("uw: the host went on without the patches; none made");
-                return false;
-            }
-            tiles::GAME.store(base, std::sync::atomic::Ordering::Relaxed);
-            for (at, _, new) in &list {
-                let mut old = 0u32;
-                unsafe {
-                    VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
-                    std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
-                    VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
-                }
-            }
-            GATE.finish();
-            eprintln!("uw: patched the game synchronously at {base:#x} ({} patches)", list.len());
-            true
-        }
-        Err(bad) => {
-            eprintln!("uw: game code differs at {}; no ultrawide patches", offsets(&bad));
-            let _ = GATE.settle();
-            false
-        }
-    }
-}
 
 pub fn memory_patcher(o: Options) {
     let start = std::time::Instant::now();
@@ -1422,7 +1355,7 @@ mod pool_tests {
     fn pool_after(cur: &str) -> Option<Vec<u8>> {
         let cur = super::hex(cur);
         let read = |at: usize, n: usize| Some(if at == 0x247ad45 { cur.clone() } else { vec![0; n] });
-        let p = super::resolution((2560, 1080), (5120, 2160), None, false, false, &read)?;
+        let p = super::resolution((2560, 1080), (5120, 2160), None, false, &read)?;
         p.into_iter().find(|x| x.0 == 0x247ad45).map(|x| x.2)
     }
 
@@ -1451,9 +1384,9 @@ mod pool_tests {
         let capacity = |at: usize| at == 0x247ad45 || at == 0x1d488ac || at == 0x193e1e3 || at == 0x193e202 || heaps.contains(&at);
         // 3840x2400 at 2/3 is past 4K's pixels: pool_px is Some, as for the heaviest 16:10 choice.
         let px = Some(3840 * 2400);
-        let unhosted = super::resolution((3840, 2400), (3840, 2400), px, false, false, &read).unwrap();
+        let unhosted = super::resolution((3840, 2400), (3840, 2400), px, false, &read).unwrap();
         assert!(unhosted.iter().any(|p| capacity(p.0)));
-        let hosted = super::resolution((3840, 2400), (3840, 2400), px, true, false, &read).unwrap();
+        let hosted = super::resolution((3840, 2400), (3840, 2400), px, true, &read).unwrap();
         assert!(!hosted.iter().any(|p| capacity(p.0)), "{:x?}", hosted.iter().map(|p| p.0).collect::<Vec<_>>());
         // The resolution and aspect patches are still made.
         assert!(hosted.iter().any(|p| p.0 == 0x224352b) && hosted.iter().any(|p| p.0 == super::FALLBACK));

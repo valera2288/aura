@@ -483,20 +483,14 @@ fn release_held_flagged(all: bool, by: Releaser) {
 
 /// One pass over the waiting queues, [`RELEASING`] held by the caller.
 fn drain_held(all: bool) {
-    thread_local! {
-        static QUEUES: std::cell::Cell<Vec<usize>> = const { std::cell::Cell::new(Vec::new()) };
-    }
-    // Reutilizamos el vector por hilo para evitar asignaciones en cada liberación.
-    let mut queues = QUEUES.with(|c| c.take());
     // Whether a queue is left standing at a memory value: the last pass
     // over the queues says (it moves nothing).
     let mut at_value;
     loop {
         at_value = false;
-        queues.clear();
-        queues.extend_from_slice(&lock(&WAITING));
+        let queues = lock(&WAITING).clone();
         let mut moved = false;
-        for &q in &queues {
+        for q in queues {
             // SAFETY: a live queue: one is freed and taken off the list
             // only with `RELEASING` held, which this pass holds
             // ([`release`]).
@@ -627,7 +621,6 @@ fn drain_held(all: bool) {
             break;
         }
     }
-    QUEUES.with(|c| c.set(queues));
     stands_at_value(at_value);
 }
 

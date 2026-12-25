@@ -480,22 +480,9 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
         return;
     }
     match list.cast::<ID3D12GraphicsCommandList7>() {
-        Ok(list7) => {
-            let compute = crate::queues::async_compute()
-                && unsafe { list7.GetType() }
-                    == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
-            record(&list7, compute, &[], barriers);
-        }
+        Ok(list7) => record(&list7, &[], barriers),
         Err(e) => crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")),
     }
-}
-
-/// Variante directa sin QueryInterface ni GetType cuando el llamador ya conoce `list7` y `compute`.
-pub(crate) fn record_textures_on(list7: &ID3D12GraphicsCommandList7, compute: bool, barriers: &[Texture]) {
-    if barriers.is_empty() {
-        return;
-    }
-    record(list7, compute, &[], barriers);
 }
 
 /// The barriers that take the whole of a depth texture from the common
@@ -1341,7 +1328,7 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     crate::passes::by(wait.site());
     list.note_gpu_barrier_work();
     list.bump_indirect_epoch();
-    record(&list.list7, list.compute, &[wait.global()], &[]);
+    record(&list.list7, &[wait.global()], &[]);
 }
 
 /// Sanitizes an enhanced-barrier `D3D12_BARRIER_SYNC` mask for a
@@ -1462,11 +1449,13 @@ fn sanitize_compute_texture(b: &Texture) -> Texture {
 
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
-fn record(list7: &ID3D12GraphicsCommandList7, compute: bool, globals: &[Global], textures: &[Texture]) {
-    let on_compute = compute && crate::queues::async_compute();
+fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    let on_compute = crate::queues::async_compute()
+        && unsafe { list7.GetType() }
+            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
     if on_compute {
-        let g: smallvec::SmallVec<[Global; 8]> = globals.iter().map(sanitize_compute_global).collect();
-        let t: smallvec::SmallVec<[Texture; 8]> = textures.iter().map(sanitize_compute_texture).collect();
+        let g: Vec<Global> = globals.iter().map(sanitize_compute_global).collect();
+        let t: Vec<Texture> = textures.iter().map(sanitize_compute_texture).collect();
         let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
         let mut count = 0;
         if !g.is_empty() {
@@ -1534,10 +1523,7 @@ impl Batch {
     }
 
     pub(crate) fn record(&self, list: &ID3D12GraphicsCommandList7) {
-        let compute = crate::queues::async_compute()
-            && unsafe { list.GetType() }
-                == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
-        record(list, compute, &self.globals, &self.textures);
+        record(list, &self.globals, &self.textures);
     }
 }
 
@@ -1595,7 +1581,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
                 list.note_gpu_barrier_work();
             }
             list.bump_indirect_epoch();
-            record(&list.list7, list.compute, &read.kept, &read.textures);
+            record(&list.list7, &read.kept, &read.textures);
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
         }
@@ -1640,17 +1626,14 @@ pub(crate) fn sync_wait(list: &HostList) {
     crate::passes::by(stats::SITE_SYNC);
     list.note_barriers(&[FULL], &[]);
     list.bump_indirect_epoch();
-    record(&list.list7, list.compute, &[FULL], &[]);
+    record(&list.list7, &[FULL], &[]);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
 }
 
 /// The title's wait for earlier work as [`sync_wait`] records it.
 pub(crate) fn sync_on(list: &ID3D12GraphicsCommandList7) {
-    let compute = crate::queues::async_compute()
-        && unsafe { list.GetType() }
-            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    record(list, compute, &[FULL], &[]);
+    record(list, &[FULL], &[]);
 }
 
 /// What `crate::barriers` keeps of a host list's draws and barrier calls

@@ -1039,15 +1039,8 @@ pub(crate) fn thread_id() -> u32 {
     unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
 }
 
-fn track_diagnostics() -> bool {
-    cfg!(feature = "diagnostics") || dred_on()
-}
-
 /// Notes something done to the host's objects ([`TRAIL`]).
 pub(crate) fn trail(what: impl FnOnce() -> String) {
-    if !track_diagnostics() {
-        return;
-    }
     let entry = (now_us(), thread_id(), what());
     let mut trail = TRAIL.lock().unwrap_or_else(|e| e.into_inner());
     if trail.len() >= TRAIL_MOST {
@@ -1672,14 +1665,6 @@ pub(crate) fn frame_thread() {
 /// the debug layer's first error, if any (`LARP_D3D12_DEBUG=1` names
 /// the command, on a D3D12 that has the layer).
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
-    // Solo el primer hilo registra y espera el volcado; los demas aguardan el cierre.
-    static FAILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if FAILING.swap(true, Ordering::SeqCst) {
-        tracing::error!("secondary GPU failure while shutdown is in progress: {what}");
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
-    }
     let mut text = what.to_string();
     let mut removed = false;
     if let Some(host) = host() {
@@ -7040,15 +7025,8 @@ impl Host {
         }
     }
 
-    fn card_clock_active() -> bool {
-        crate::overlay::perf::shown() || tracing::enabled!(tracing::Level::DEBUG)
-    }
-
     /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
     fn card_clock(&self) -> Option<&'static CardClock> {
-        if !Self::card_clock_active() {
-            return None;
-        }
         static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
         static WATCH: std::sync::Once = std::sync::Once::new();
         let clock = CLOCK
@@ -8262,7 +8240,7 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })?;
                 Ok(())
@@ -8289,9 +8267,6 @@ impl Host {
     /// way, ends here, with the card's if the other queue was idle too
     /// ([`CARD_CLOCK_US`]).
     fn card_sent(&self, queue: usize) {
-        if !Self::card_clock_active() {
-            return;
-        }
         let Some(clock) = self.card_clock() else {
             return;
         };
@@ -12097,11 +12072,11 @@ impl HostList {
         let Some(plane) = &twin.plane else { return };
         crate::query::outside(self, || {
             let [write, back] = crate::barriers::depth_written(depth);
-            crate::barriers::record_textures_on(&self.list7, self.compute, &[write]);
+            crate::barriers::record_textures(&self.list, &[write]);
             self.own_use(plane, PIXEL_SHADER_RESOURCE);
             record_plane_pass(&self.list, &depth.texture, &plane.texture);
             self.own_use(plane, UNORDERED_ACCESS);
-            crate::barriers::record_textures_on(&self.list7, self.compute, &[back]);
+            crate::barriers::record_textures(&self.list, &[back]);
         });
         self.pass_state.store(true, Ordering::Relaxed);
     }
@@ -12234,18 +12209,12 @@ impl HostList {
     /// Notes a pipeline the list binds (zero-alloc `Arc<str>` push; callers
     /// deduplicate per list via `State::noted_pipelines`).
     pub(crate) fn used_pipeline(&self, name: &std::sync::Arc<str>) {
-        if !track_diagnostics() {
-            return;
-        }
         self.mark_dirty(DIRTY_PIPELINES);
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).push(std::sync::Arc::clone(name));
     }
 
     /// Notes a static layer pipeline label on the list.
     pub(crate) fn used_pipeline_static(&self, name: &'static str) {
-        if !track_diagnostics() {
-            return;
-        }
         self.mark_dirty(DIRTY_PIPELINES);
         let mut pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         if !pipelines.iter().any(|s| s.as_ref() == name) {
@@ -14145,26 +14114,14 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
     if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
 }
 
-/// Intervalo de VSync (`LARP_VSYNC`): 0 desactivado, 1 cada vblank, 2 medio refresco (30 FPS en 60 Hz).
-pub(crate) fn vsync_interval() -> u32 {
-    static VSYNC: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *VSYNC.get_or_init(|| {
-        match std::env::var("LARP_VSYNC")
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "2" => 2,
-            "1" | "on" | "true" => 1,
-            _ => 0,
-        }
-    })
-}
-
-/// Whether explicit VSync (`LARP_VSYNC=1` or `2`) was requested.
+/// Whether explicit VSync (`LARP_VSYNC=1`) was requested.
 pub(crate) fn vsync_requested() -> bool {
-    vsync_interval() > 0
+    static VSYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VSYNC.get_or_init(|| {
+        std::env::var("LARP_VSYNC")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
 }
 
 /// Resolved `(sync_interval, flags)` for `IDXGISwapChain::Present`.
@@ -14172,8 +14129,7 @@ pub(crate) fn vsync_requested() -> bool {
 /// Streamline DLSS-G when `is_vsync_support_available` is supported (falling
 /// back to `Present(0, 0)` if Streamline explicitly reports VSync unsupported).
 pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
-    let interval = vsync_interval();
-    if interval > 0 {
+    if vsync_requested() {
         if crate::streamline::active()
             && crate::dlssfg::dlss_wanted()
             && crate::streamline::dlssg_vsync_supported() == Some(false)
@@ -14187,14 +14143,13 @@ pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
             }
             return (0, DXGI_PRESENT(0));
         }
-        return (interval, DXGI_PRESENT(0));
+        return (1, DXGI_PRESENT(0));
     }
     (0, present_flags())
 }
 
 struct Presenter {
     swap_chain: IDXGISwapChain3,
-    back_buffers: Vec<ID3D12Resource>,
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -14795,8 +14750,6 @@ impl Host {
             invalidate_target_views();
             crate::dlssfg::before_resize();
             crate::framewarp::before_resize();
-            // Liberamos las referencias cacheadas antes de ResizeBuffers para no bloquearlo.
-            p.back_buffers.clear();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -14804,9 +14757,6 @@ impl Host {
             };
             match resized {
                 Ok(()) => {
-                    p.back_buffers = (0..buffers())
-                        .filter_map(|i| unsafe { p.swap_chain.GetBuffer::<ID3D12Resource>(i).ok() })
-                        .collect();
                     (p.width, p.height, p.format) = (width, height, format);
                     let was = SWAPCHAIN_SIZE.swap(
                         (u64::from(width) << 32) | u64::from(height),
@@ -14852,12 +14802,7 @@ impl Host {
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
-            let Some(back) = p
-                .back_buffers
-                .get(index as usize)
-                .cloned()
-                .or_else(|| p.swap_chain.GetBuffer::<ID3D12Resource>(index).ok())
-            else {
+            let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
             };
             // Sent ahead ([`late`]) unless the frame is to be
@@ -14892,7 +14837,7 @@ impl Host {
                 read.extend(there);
                 unread.extend(from);
             }
-            crate::barriers::record_textures_on(&copy.list7, copy.compute, &read);
+            crate::barriers::record_textures(list, &read);
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
             let drawn = !over.is_empty();
@@ -14969,7 +14914,7 @@ impl Host {
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
-            crate::barriers::record_textures_on(&copy.list7, copy.compute, &unread);
+            crate::barriers::record_textures(list, &unread);
             if state != D3D12_RESOURCE_STATE_PRESENT {
                 list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_PRESENT)]);
             }
@@ -15152,12 +15097,8 @@ impl Host {
                 "swap chain: presenting to a window"
             );
             self.log_video_memory("right after the swap chain is made");
-            let back_buffers = (0..buffers())
-                .filter_map(|i| swap_chain.GetBuffer::<ID3D12Resource>(i).ok())
-                .collect();
             Ok(Presenter {
                 swap_chain,
-                back_buffers,
                 width,
                 height,
                 format,

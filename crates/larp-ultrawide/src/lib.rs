@@ -49,56 +49,22 @@ pub fn start(dir: PathBuf, game_dir: Option<PathBuf>) -> Started {
 /// `uw-options.ini` is then neither read nor made, and the back-buffer
 /// block, the render-target heaps and the page pool are left to VODKA
 /// ([`options::Options::hosted`]).
-static CONFIGURED: std::sync::Mutex<Option<options::Options>> = std::sync::Mutex::new(None);
-
-fn build_options(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u32)>) -> options::Options {
+pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u32)>) -> Started {
     let _ = std::fs::create_dir_all(&dir);
-    let _ = sys::DIR.set(dir);
+    let _ = sys::DIR.set(dir.clone());
     if let Some(game) = game_dir
         && std::env::var_os("VICTORY_GAME_DIR").is_none()
     {
         set_env("VICTORY_GAME_DIR", &game.to_string_lossy());
     }
     patches::restore_exe();
-    let mut o = match hosted {
+    let o = match hosted {
         Some(res) => options::Options { res: Some(res), hosted: true, ..Default::default() },
         None => options::options(),
     };
-    options::apply_env_overrides(&mut o);
     if o.disable_upscaling != options::DisableUpscaling::Off {
         set_env("VICTORY_RENDER_SCALE", "1");
     }
-    o
-}
-
-/// Configura las opciones sin lanzar hilo de parcheo; se aplica luego con [`patch_image`].
-pub fn configure(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u32)>) -> Started {
-    let ini = dir.join("uw-options.ini");
-    let o = build_options(dir, game_dir, hosted);
-    let patching = patches::wanted(&o);
-    let res = o.res;
-    let borderless = o.borderless;
-    *CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
-    if borderless != options::Borderless::Off {
-        std::thread::Builder::new()
-            .name("ultrawide-window".into())
-            .spawn(move || window::borderless_watcher(borderless, res))
-            .ok();
-    }
-    Started { res, patching, ini }
-}
-
-/// Aplica de forma sincrona los parches configurados sobre la imagen en `base`.
-pub fn patch_image(base: usize) -> bool {
-    let Some(o) = CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-        return false;
-    };
-    patches::patch_image(base, &o)
-}
-
-pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u32)>) -> Started {
-    let ini = dir.join("uw-options.ini");
-    let o = build_options(dir, game_dir, hosted);
     let patching = patches::wanted(&o);
     if patching {
         let o2 = o.clone();
@@ -114,7 +80,7 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
             .spawn(move || window::borderless_watcher(mode, res))
             .ok();
     }
-    Started { res: o.res, patching, ini }
+    Started { res: o.res, patching, ini: dir.join("uw-options.ini") }
 }
 
 /// VODKA: whether the patches [`start_at`] asked for are in the game, for
@@ -136,20 +102,5 @@ pub fn ui_size(res: (u32, u32)) -> (u32, u32) {
         res: Some(res),
         ..Default::default()
     };
-    patches::ui_size(&o).unwrap_or(res)
-}
-
-/// Tamano efectivo de la UI teniendo en cuenta `hud_scale` (configurado o por entorno).
-pub fn effective_ui_size(res: (u32, u32)) -> (u32, u32) {
-    let mut o = options::Options {
-        res: Some(res),
-        hud_scale: CONFIGURED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|c| c.hud_scale),
-        ..Default::default()
-    };
-    options::apply_env_overrides(&mut o);
     patches::ui_size(&o).unwrap_or(res)
 }

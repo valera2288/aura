@@ -430,10 +430,9 @@ pub(crate) struct Hosted {
     desc: D3D12_RESOURCE_DESC,
     /// The title's description it is made from ([`Shape`]'s).
     title: [u32; 14],
-    /// The texture and its bytes on the card, once made (never caches None).
-    made: OnceLock<(ID3D12Resource, u64)>,
-    /// Serializa intentos de creacion para permitir reintento tras un fallo.
-    make_lock: Mutex<()>,
+    /// The texture and its bytes on the card, once made; `None` inside:
+    /// the host had no memory for it.
+    made: OnceLock<Option<(ID3D12Resource, u64)>>,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -669,7 +668,6 @@ impl Hosted {
             desc,
             title,
             made: OnceLock::new(),
-            make_lock: Mutex::new(()),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -725,12 +723,11 @@ impl Hosted {
         sized[1].fetch_add(bytes, Relaxed);
         MADE[self.kind].fetch_add(1, Relaxed);
         let made = OnceLock::new();
-        let _ = made.set((texture, bytes));
+        let _ = made.set(Some((texture, bytes)));
         Arc::new(Hosted {
             desc: self.desc,
             title: self.title,
             made,
-            make_lock: Mutex::new(()),
             kind: self.kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -778,28 +775,23 @@ impl Hosted {
 
     /// The texture, made now if none needed it before (`by`: who asks; one
     /// that asks while another makes it waits for that one's). `None`:
-    /// transient failure; never cached permanently.
+    /// the host had no memory for it, and has none at any later ask.
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
-        if let Some((texture, _)) = self.made.get() {
-            return Some(texture);
-        }
-        let _guard = lock(&self.make_lock);
-        if let Some((texture, _)) = self.made.get() {
-            return Some(texture);
-        }
-        // One made early is taken; one being made early is waited for.
-        let made = if let Some(early) = self.early.close() {
-            Some(early)
-        } else {
-            let made = self.make_texture(by);
-            if made.is_none() {
-                NOT_MADE.fetch_add(1, Relaxed);
-            }
-            made
-        };
-        let (texture, bytes) = made?;
-        let _ = self.made.set((texture, bytes));
-        self.made.get().map(|(texture, _)| texture)
+        self.made
+            .get_or_init(|| {
+                // One made early is taken; one being made early is waited
+                // for. From here on none is made early.
+                if let Some(made) = self.early.close() {
+                    return Some(made);
+                }
+                let made = self.make_texture(by);
+                if made.is_none() {
+                    NOT_MADE.fetch_add(1, Relaxed);
+                }
+                made
+            })
+            .as_ref()
+            .map(|(texture, _)| texture)
     }
 
     /// Makes the texture ahead of the drain that needs it (`crate::mips`'s
@@ -867,39 +859,17 @@ impl Hosted {
 
     /// The texture if it was made.
     pub(crate) fn made(&self) -> Option<&ID3D12Resource> {
-        self.made.get().map(|(texture, _)| texture)
+        self.made.get()?.as_ref().map(|(texture, _)| texture)
     }
 
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        self.made.get().map(|(_, bytes)| *bytes)
+        self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
     }
 
-    /// Ya no se cachea `None` de forma permanente para permitir reintentos.
+    /// The host had no memory for it (it never will).
     pub(crate) fn unmade(&self) -> bool {
-        false
-    }
-
-    /// Espera a que termine la primera subida en cola antes de exponer la textura.
-    pub(crate) fn wait_landed(&self) {
-        let sent = self.sent.load(Relaxed);
-        if sent == 0 {
-            return;
-        }
-        let target = sent.saturating_sub(1);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while crate::host::finished() < target {
-            if let Some(h) = crate::host::host() {
-                // SAFETY: consulta simple sin efectos secundarios.
-                if unsafe { h.device.GetDeviceRemovedReason().is_err() } {
-                    break;
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        matches!(self.made.get(), Some(None))
     }
 
     /// An entry of the registry holds it from now on.
@@ -944,7 +914,7 @@ impl Drop for Hosted {
         // (One made early that `made` never took is retired as made.)
         let early = self.early.close();
         // (One that left before any needed it was never made.)
-        let Some((texture, bytes)) = self.made.take().or(early) else { return };
+        let Some((texture, bytes)) = self.made.take().flatten().or(early) else { return };
         ALIVE[0].fetch_sub(1, Relaxed);
         ALIVE[1].fetch_sub(bytes, Relaxed);
         let by = &ALIVE_BY[size_class(bytes)];

@@ -476,10 +476,9 @@ float4 main(PSInput inp) : SV_Target0
     {
         // Bytes +44..+59: .x = linSlope (0x2c), .y = gammaExp (0x30), .z = gammaScale (0x34), .w = gammaBias (0x38).
         float4 srgb = asfloat(cb500.Load4(min(cb500Base + 44u, RAW_MAX_OFFSET)));
-        float3 srgbColor = select(isfinite(color), max(color, 0.0f), 0.0f);
-        float3 linPart = srgb.x * srgbColor;
-        float3 powPart = mad(exp2(srgb.y * safe_log2(max(srgbColor, 1e-6f))), srgb.z, -srgb.w);
-        color = select(srgbColor < 0.003130800090730190277099609375f, linPart, powPart);
+        float3 linPart = srgb.x * color;
+        float3 powPart = mad(exp2(srgb.y * log2(color)), srgb.z, -srgb.w);
+        color = select(color < 0.003130800090730190277099609375f, linPart, powPart);
     }
 
     // Scotopic / low-light desaturation tint (rows 0x450, 0x460).

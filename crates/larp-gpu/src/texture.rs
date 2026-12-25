@@ -302,18 +302,9 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             crate::formatviews::add(crate::formatviews::N::Copies, 1);
             #[cfg(feature = "diagnostics")]
             list.note_op(|| format!("direct alias copy of {source:?} into {placed:?}"));
-            // Barrera mejorada COMMON -> COPY_DEST -> COMMON sobre la textura destino.
-            let [to_copy, to_common] = crate::barriers::around(
-                to,
-                [u32::MAX, 0, 0, 0, 0, 0],
-                crate::barriers::LAYOUT_COMMON,
-                crate::barriers::ACCESS_COPY_DEST,
-            );
-            crate::barriers::record_textures_on(&list.list7, list.compute, &[to_copy]);
             // SAFETY: an open list and live compatible resources (`from` is in
-            // GENERIC_READ / COPY_SOURCE, `to` is in COPY_DEST via enhanced barrier).
+            // GENERIC_READ / COPY_SOURCE, `to` is in COMMON / COPY_DEST).
             unsafe { list.list.CopyResource(to, from) };
-            crate::barriers::record_textures_on(&list.list7, list.compute, &[to_common]);
             return true;
         }
         AliasPlan::Through(through) => {
@@ -387,22 +378,12 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             list.list
                 .CopyTextureRegion(&rows(of_written), 0, 0, 0, &part(from, index), None);
         }
-        // Barrera mejorada COMMON -> COPY_DEST -> COMMON sobre la textura destino;
-        // el buffer intermedio sigue usando transiciones clasicas.
-        let [to_copy, to_common] = crate::barriers::around(
-            to,
-            [u32::MAX, 0, 0, 0, 0, 0],
-            crate::barriers::LAYOUT_COMMON,
-            crate::barriers::ACCESS_COPY_DEST,
-        );
         list.list
             .ResourceBarrier(&[crate::host::transition(&through.buffer, written, read)]);
-        crate::barriers::record_textures_on(&list.list7, list.compute, &[to_copy]);
         for (index, (_, of_read)) in through.parts.iter().enumerate() {
             list.list
                 .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
         }
-        crate::barriers::record_textures_on(&list.list7, list.compute, &[to_common]);
         list.list
             .ResourceBarrier(&[crate::host::transition(&through.buffer, read, common)]);
     }

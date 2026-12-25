@@ -96,7 +96,7 @@ impl State {
         let Some(Role::Miss) = p.stages.first().and_then(|s| s.shader.lighting.ambient) else {
             return false;
         };
-        matches!(self.miss_layer(p), crate::ambient::MISS_OPAQUE | crate::ambient::MISS_ALPHA)
+        self.miss_layer(p) == crate::ambient::MISS_OPAQUE
             && miss_left_out(
                 *KEEP.get_or_init(|| std::env::var_os("LARP_RAYMISS_KEEP").map(|v| v != "0")),
                 crate::rt::rays_found(),

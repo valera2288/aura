@@ -44,10 +44,6 @@ export interface LaunchOptions {
   auraInteriorLight: boolean
   auraAutoDetail: boolean
   auraKeepSmall: boolean
-  fovScale: number | null
-  hudScale: number | null
-  hudCenter169: boolean
-  halfVsync: boolean
   ultimateEdition: boolean
   viceCityPack: boolean
   dlssPreset: string
@@ -129,9 +125,6 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vramBytes: number | null
-  ramBytes: number | null
-  displayWidth: number | null
-  displayHeight: number | null
   logicalCores: number
   os: string
 }

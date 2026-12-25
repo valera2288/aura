@@ -579,10 +579,7 @@ pub(super) fn sent(sent: &super::Sent, runs: usize) {
     if mode() == OFF {
         return;
     }
-    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     let super::Sent { queue, fence, back, backs, closed, .. } = sent;
-    #[cfg(not(any(debug_assertions, feature = "diagnostics")))]
-    let super::Sent { queue, fence, .. } = sent;
     CALL.with(|c| {
         let mut c = c.borrow_mut();
         let Some(call) = c.as_mut() else { return };
@@ -627,34 +624,31 @@ pub(super) fn sent(sent: &super::Sent, runs: usize) {
         }
         call.last_sent = Some((g, *fence));
         call.sends.push(now);
-        #[cfg(any(debug_assertions, feature = "diagnostics"))]
-        {
-            let end = call.bounds[g + 1];
-            let rest = &call.summaries[end..];
-            if rest.is_empty() {
-                return;
-            }
-            // Check against this group's actual write ranges, including
-            // the card copies that preparation added.
-            let mut p = Prefix::default();
-            p.take(&call.summaries[call.bounds[g]..end]);
-            let more: Vec<(usize, usize, usize)> = back
-                .iter()
-                .flat_map(|(s, r)| {
-                    let o = std::sync::Arc::as_ptr(s) as usize;
-                    r.iter().map(move |&(a, b)| (o, a, b))
-                })
-                .chain(backs.iter().map(|&(a, b)| (0, a, b)))
-                .chain(super::closed_in_line(closed))
-                .collect();
-            super::join_ranges(&mut p.written, more.iter().map(|&(_, a, b)| (a, b)));
-            super::join_copy_ranges(&mut p.by_copy, more);
-            if let Some(why) = rest_reason(&p, rest) {
-                add(DEP_UNSENT, 1);
-                said("sent_with_unsent_dependency", format_args!("group {g} of {}: {}", call.bounds.len() - 1, reason_name(why)));
-            }
-            add(PLAN_US, now.elapsed().as_micros() as u64);
+        let end = call.bounds[g + 1];
+        let rest = &call.summaries[end..];
+        if rest.is_empty() {
+            return;
         }
+        // Check against this group's actual write ranges, including
+        // the card copies that preparation added.
+        let mut p = Prefix::default();
+        p.take(&call.summaries[call.bounds[g]..end]);
+        let more: Vec<(usize, usize, usize)> = back
+            .iter()
+            .flat_map(|(s, r)| {
+                let o = std::sync::Arc::as_ptr(s) as usize;
+                r.iter().map(move |&(a, b)| (o, a, b))
+            })
+            .chain(backs.iter().map(|&(a, b)| (0, a, b)))
+            .chain(super::closed_in_line(closed))
+            .collect();
+        super::join_ranges(&mut p.written, more.iter().map(|&(_, a, b)| (a, b)));
+        super::join_copy_ranges(&mut p.by_copy, more);
+        if let Some(why) = rest_reason(&p, rest) {
+            add(DEP_UNSENT, 1);
+            said("sent_with_unsent_dependency", format_args!("group {g} of {}: {}", call.bounds.len() - 1, reason_name(why)));
+        }
+        add(PLAN_US, now.elapsed().as_micros() as u64);
     });
 }
 

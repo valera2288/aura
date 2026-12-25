@@ -10,7 +10,6 @@ import {
   advancedGroup,
   advancedGroups,
   advancedOverrideFields,
-  auraTabFields,
   autoCenterOptions,
   friendlyDescriptions,
   gameTabLaunchFields,
@@ -250,14 +249,6 @@ function compactGpuName(gpu: string | null | undefined): string {
 
 function isNvidiaGpu(): boolean {
   return !hardware?.gpu || /nvidia|geforce|rtx|gtx/i.test(hardware.gpu)
-}
-
-function isRtxGpu(): boolean {
-  return Boolean(hardware?.gpu && /\brtx\b/i.test(hardware.gpu))
-}
-
-function isGtx16Gpu(): boolean {
-  return Boolean(hardware?.gpu && /\bgtx\s*16\d\d\b/i.test(hardware.gpu))
 }
 
 function isIntelGpu(): boolean {
@@ -934,7 +925,7 @@ function isSeriesS(): boolean {
 }
 
 function nativeAvailable(): boolean {
-  return allowsNative(config.launch.console, config.launch.resolution, settingValue('upscaler'), isRtxGpu())
+  return allowsNative(config.launch.console, config.launch.resolution, settingValue('upscaler'), isNvidiaGpu())
 }
 
 // Keep a saved Native preference when changing profile or resolution. Display
@@ -956,7 +947,7 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const backend = settingValue('upscaler')
   const opts = ['default', ...choices].map(mode => {
     const label = mode === 'default' ? t('Auto') : formatChoiceLabel(mode)
-    const size = renderDimensions(profile, resolution, mode, backend, isRtxGpu())
+    const size = renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
     return [mode, size ? `${label} · \u2066${size}\u2069` : label]
   })
   return `
@@ -1099,7 +1090,7 @@ function renderFirstRunSetup(): string {
 }
 
 function renderMfgBannerOnPlay(): string {
-  if (!isRtxGpu()) return ''
+  if (!isNvidiaGpu()) return ''
   const stack = dlssFgStackState()
   const fgVal = settingValue('frame_generation')
   const fgActive = fgVal !== 'default' && fgVal !== 'off'
@@ -1568,29 +1559,11 @@ function renderFieldByKey(key: string): string {
   return ''
 }
 
-function renderAura1660Callout(): string {
-  return `
-    <div class="callout" role="note">
-      <div class="callout-body">
-        <span class="callout-icon">${icons.spark}</span>
-        <p class="callout-text">
-          ${t('Recommended 21:9 preset for i3-10100F + GTX 1660 Super 6 GB (Series S, 2560×1080, FSR Balanced, 30 FPS, Soft RT Light).')}
-        </p>
-      </div>
-      <div class="callout-actions">
-        <button type="button" class="btn sm primary" data-action="apply-aura-1660-preset">${tx('Apply i3 + GTX 1660 Super preset')}</button>
-      </div>
-    </div>`
-}
-
 function renderUpscalingCallout(): string {
-  const nvidia = isRtxGpu()
+  const nvidia = isNvidiaGpu()
   const stack = dlssFgStackState()
 
   if (!nvidia) {
-    if (isNvidiaGpu()) {
-      return renderAura1660Callout()
-    }
     return `
       <div class="callout" role="note">
         <div class="callout-body">
@@ -2216,13 +2189,6 @@ function drawSettingsTabContent(): void {
   const resetBtn = el<HTMLButtonElement>('reset-tab-btn')
   if (resetBtn) {
     resetBtn.hidden = settingsTab === 'game'
-  }
-
-  if (settingsTab === 'aura') {
-    host.innerHTML = `
-      ${renderAura1660Callout()}
-      <div class="flat-rows">${auraTabFields.map(renderFieldByKey).join('')}</div>`
-    return
   }
 
   if (settingsTab === 'graphics') {
@@ -3250,42 +3216,9 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   setLaunchOptionValue(key, value)
 }
 
-function applyAura1660Preset(): void {
-  // Preset completo en un clic para i3-10100F + GTX 1660 Super 6 GB (2560x1080).
-  config.launch.console = 'series-s'
-  config.launch.resolution = '2560x1080'
-  config.launch.ultrawide = true
-  config.launch.fovScale = 1.0
-  config.launch.hudScale = 1.0
-  config.launch.hudCenter169 = false
-  config.launch.allowTearing = true
-  config.launch.vsync = false
-  config.launch.halfVsync = true
-  config.launch.subrenderWorkers = 5
-  config.launch.useMfgUnlocker = false
-  config.launch.auraRayTracing = 'light'
-  config.launch.auraInteriorLight = true
-  config.launch.auraAutoDetail = true
-  config.launch.auraKeepSmall = true
-  void saveConfig(t('GTX 16xx preset applied')).catch(() => undefined)
-  pendingSettingWrites.upscaler = 'fsr'
-  pendingSettingWrites.upscaler_mode = 'balanced'
-  pendingSettingWrites.upscaler_sharpening = '0.3'
-  pendingSettingWrites.frame_generation = 'off'
-  pendingSettingWrites.frame_rate = '30'
-  pendingSettingWrites.reflex = 'on'
-  values.upscaler = 'fsr'
-  values.upscaler_mode = 'balanced'
-  values.upscaler_sharpening = '0.3'
-  values.frame_generation = 'off'
-  values.frame_rate = '30'
-  values.reflex = 'on'
-  void flushSettingWrites(t('GTX 16xx preset applied'))
-  refreshSettingsViewPreservingFocus()
-}
-
 function applyBestPreset(): void {
-  if (isRtxGpu()) {
+  const nvidia = isNvidiaGpu()
+  if (nvidia) {
     config.launch.useMfgUnlocker = true
     void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
     pendingSettingWrites.upscaler = 'dlss'
@@ -3299,9 +3232,6 @@ function applyBestPreset(): void {
     values.frame_generator = 'dlss'
     values.reflex = 'on'
     void flushSettingWrites(t('DLSS Quality + DLSS FG 2× + Reflex'))
-  } else if (isGtx16Gpu() || isNvidiaGpu()) {
-    applyAura1660Preset()
-    return
   } else {
     pendingSettingWrites.upscaler = 'fsr'
     pendingSettingWrites.upscaler_mode = 'quality'
@@ -3367,10 +3297,7 @@ async function resetActiveSettingsTab(): Promise<void> {
 
   let launchChanged = false
   let tabLabel = ''
-  if (settingsTab === 'aura') {
-    tabLabel = 'AURA'
-    launchChanged = resetKeys(auraTabFields)
-  } else if (settingsTab === 'graphics') {
+  if (settingsTab === 'graphics') {
     tabLabel = 'Graphics'
     launchChanged = resetKeys([...graphicsTabFields, ...postfxFields, ...worldFields])
   } else if (settingsTab === 'upscaling') {
@@ -3696,14 +3623,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'apply-best-preset':
       applyBestPreset()
       break
-    case 'apply-aura-1660-preset':
-      applyAura1660Preset()
-      break
     case 'install-dlss-fg': {
       const stack = dlssFgStackState()
       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
       await installRuntimeIds(toInstall)
-      if (isRtxGpu()) {
+      if (isNvidiaGpu()) {
         applyBestPreset()
       }
       break

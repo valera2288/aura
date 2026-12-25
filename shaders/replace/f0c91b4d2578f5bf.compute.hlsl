@@ -85,18 +85,12 @@ uint raw_off_dyn(uint base_off, uint off)
     return min(max(off, base_off + off), RAW_MAX_OFFSET);
 }
 
-float3 safe_normalize(float3 v, float3 fallback)
-{
-    float len2 = dot(v, v);
-    return select((len2 > 1e-12f) & isfinite(len2), v * rsqrt(len2), fallback);
-}
-
 float3 decode_oct_snorm2(float2 e)
 {
     float nz = 1.0f - abs(e.x) - abs(e.y);
     float t  = saturate(-nz);
     float2 xy = e + select(e >= 0.0f, -t, t);
-    return safe_normalize(float3(xy, nz), float3(0.0f, 0.0f, 1.0f));
+    return normalize(float3(xy, nz));
 }
 
 float3 decode_oct24(float3 rgb)
@@ -149,7 +143,7 @@ float3 ts_hemi_oct_to_world(float3 n, float2 g)
     float x = (uv.x + uv.y) * 0.5f;
     float y = (uv.x - uv.y) * 0.5f;
     float z = 1.0f - abs(x) - abs(y);
-    float3 ts = safe_normalize(float3(x, y, z), float3(0.0f, 0.0f, 1.0f));
+    float3 ts = normalize(float3(x, y, z));
     return float3(
         mad(b1x, ts.x, mad(b2x, ts.y, ts.z * n.x)),
         mad(ts.x * s, b2x, mad(b2y, ts.y, ts.z * n.y)),
@@ -536,19 +530,19 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
                     float3 eye0 = asfloat(eyeBuf.Load3(raw_off_dyn(eyeBase, eOff)));
                     float3 eye1 = asfloat(eyeBuf.Load3(raw_off_dyn(eyeBase, eOff + 12u)));
                     eyeN = eye1;
-                    eyeT = safe_normalize(eye0 - eye1 * dot(eye0, eye1), float3(1.0f, 0.0f, 0.0f));
-                    eyeB = safe_normalize(cross(eye0, eye1), float3(0.0f, 1.0f, 0.0f));
+                    eyeT = normalize(eye0 - eye1 * dot(eye0, eye1));
+                    eyeB = normalize(cross(eye0, eye1));
 
                     if (gbExt.z < 1.0f)
                     {
                         Texture2D<float4> eyeMicroTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1472u), NULL_VIEW_SLOT)];
                         float2 s = mad(eyeMicroTex.SampleLevel(s0, gbSpec.yz * cb48.w, 0.0f).xy, 2.0f, -1.0f);
                         float3 perturb = (cb48.z * s.x) * eyeT + (cb48.z * s.y) * eyeB;
-                        Neye = safe_normalize(mad(perturb, 1.0f - gbExt.z, N), N);
+                        Neye = normalize(mad(perturb, 1.0f - gbExt.z, N));
                     }
                 }
 
-                Nwet       = safe_normalize(lerp(Neye, Nwet, wetRaw), Neye);
+                Nwet       = normalize(lerp(Neye, Nwet, wetRaw));
                 wetRaw_out = lerp(cb48.x, cb48.y, wetRaw);
                 coatW      = 1.0f;
                 coatRough  = rough0;
@@ -559,13 +553,13 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
                     float4 cb64 = asfloat(cb5568.Load4(min(cb5568Base + 64u, RAW_MAX_OFFSET)));
                     float3 cb80 = asfloat(cb5568.Load3(min(cb5568Base + 80u, RAW_MAX_OFFSET)));
                     float2 dir2 = mad(gbSpec.yz, 2.0f, -1.0f);
-                    float3 radial = safe_normalize(eyeT * dir2.x + eyeB * dir2.y, eyeT);
-                    float rPow = exp2(cb80.z * log2(max(saturate(cb80.x * length(dir2)), 1e-6f)));
+                    float3 radial = normalize(eyeT * dir2.x + eyeB * dir2.y);
+                    float rPow = exp2(cb80.z * log2(saturate(cb80.x * length(dir2))));
                     float3 w = cb80.y * (-radial - eyeN);
-                    float3 irisN = safe_normalize(mad(-rPow, w, w + eyeN), N);
-                    float3 blendedN = safe_normalize(lerp(N, irisN, irisMask), N);
+                    float3 irisN = normalize(mad(-rPow, w, w + eyeN));
+                    float3 blendedN = normalize(lerp(N, irisN, irisMask));
                     float3 negRad = -radial;
-                    Tvec   = safe_normalize(negRad - irisN * dot(negRad, irisN), eyeT);
+                    Tvec   = normalize(negRad - irisN * dot(negRad, irisN));
                     flags  = matFlags | 2053u;
                     rough0 = cb64.x;
                     aniso  = cb64.y;
@@ -611,15 +605,15 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
                 {
                     float cb48y = asfloat(cb5568.Load(min(cb5568Base + 52u, RAW_MAX_OFFSET)));
                     wetRaw_out = cb48y * wetRaw;
-                    Nwet       = safe_normalize(lerp(N, Nwet, wetRaw), N);
+                    Nwet       = normalize(lerp(N, Nwet, wetRaw));
                     blendWetW  = wetRaw;
                 }
             }
 
             if ((((flags & 1024u) | pixBit) != 0u) & (blendFlag != 0u))
             {
-                Nbase = safe_normalize(lerp(Nbase, Nwet, blendWetW), N);
-                Ndiff = safe_normalize(lerp(Ndiff, Nwet, blendWetW), N);
+                Nbase = normalize(lerp(Nbase, Nwet, blendWetW));
+                Ndiff = normalize(lerp(Ndiff, Nwet, blendWetW));
             }
         }
         else if ((matFlags & 5u) == 5u)
@@ -738,7 +732,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
         roughBias = asfloat(cb5504.Load(min(cb5504Base + 416u, RAW_MAX_OFFSET)));
         float r0 = saturate(roughBias + rough0);
         float r1 = saturate(roughBias + coatRough);
-        V = -safe_normalize(ray, float3(0.0f, 0.0f, 1.0f));
+        V = -normalize(ray);
 
         float wetMask2 = saturate(wetScale * wetRaw_out);
         float anisoSigned = (anisoSignBit != 0u) ? -aniso : aniso;
@@ -933,11 +927,11 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
     // Anisotropic bent specular normal (L4249; deferred cross(T, Nbase) only when needed).
     if (rtFlag & (lobe0 == 0u) & ((flags2 & 4u) != 0u))
     {
-        float3 A = (anisoClamped < 0.0f) ? Tvec : safe_normalize(cross(Tvec, Nbase), Tvec);
+        float3 A = (anisoClamped < 0.0f) ? Tvec : normalize(cross(Tvec, Nbase));
         float3 bent = cross(cross(A, V), A);
         float r2 = specRough0 * specRough0;
         float bendW = saturate(5.0f * (r2 * r2)) * abs(anisoClamped);
-        specN = safe_normalize(lerp(specN, bent, bendW), specN);
+        specN = normalize(lerp(specN, bent, bendW));
     }
 
     // Write outSpecNormRough (tab1+96) and outDiffNormRough (tab1+160).
@@ -946,7 +940,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 
     float3 diffN = ((flags2 & 128u) == 0u)
         ? Ndiff
-        : ((gbufType == 5u) ? safe_normalize(mad(0.99000001f, Nbase, Nfuzz), Nbase) : Nfuzz);
+        : ((gbufType == 5u) ? normalize(mad(0.99000001f, Nbase, Nfuzz)) : Nfuzz);
     float diffW = (float)(((uint)(127.0f * rMainOrCar)) | (flags2 & 128u)) * 0.00392156886f;
     RWTexture2D<float4> outDiffNR = ResourceDescriptorHeap[min(tab1_1.y, NULL_VIEW_SLOT)];
     outDiffNR[pix] = float4(encode_oct24(diffN), diffW);

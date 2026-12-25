@@ -280,29 +280,7 @@ fn commit(
     }
     let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
     write(staged.join(MANIFEST), &manifest(name, display, &names))?;
-    // Reintento breve ante bloqueos transitorios del antivirus en Windows (errores 5 y 32).
-    let target = dir.join(format!("v{number}"));
-    let mut last_err = None;
-    for attempt in 0..8u32 {
-        match std::fs::rename(&staged, &target) {
-            Ok(()) => {
-                last_err = None;
-                break;
-            }
-            Err(e) => {
-                let retryable = e.kind() == std::io::ErrorKind::PermissionDenied
-                    || matches!(e.raw_os_error(), Some(5 | 32));
-                if !retryable || attempt == 7 {
-                    last_err = Some(e);
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt + 1)));
-            }
-        }
-    }
-    if let Some(e) = last_err {
-        return Err(e);
-    }
+    std::fs::rename(&staged, dir.join(format!("v{number}")))?;
     Ok(())
 }
 

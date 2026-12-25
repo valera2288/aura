@@ -244,8 +244,6 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
-    // Configura ultrawide una sola vez antes de hooks::capacities para evitar carreras.
-    let _ = crate::mods::configure_ultrawide(Some(title_dir));
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
@@ -281,8 +279,6 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
-    // Parchea ultrawide de forma sincrona antes de arrancar el hilo principal del titulo.
-    let _ = crate::mods::patch_ultrawide_image(image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());

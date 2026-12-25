@@ -121,7 +121,7 @@ impl Fields {
 /// LOD_BIAS_SEC is a signed 1.4 field. Decode it before the optional
 /// host-wide adjustment in mip_bias. Preserve a lone primary bias bitwise.
 /// From vodka PR #1099 (ilovetoscam), after larpcity b43e9f4e (mythical), GPL-3.0.
-pub(crate) fn level_bias(primary: f32, secondary: f32) -> f32 {
+fn level_bias(primary: f32, secondary: f32) -> f32 {
     let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     let primary = finite(primary);
     let secondary = finite(secondary).clamp(-2.0, 31.0 / 16.0);

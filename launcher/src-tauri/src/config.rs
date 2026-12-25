@@ -78,10 +78,6 @@ pub struct LaunchOptions {
     pub aura_auto_detail: bool,
     /// AURA: the stream budget leaves small categories (people) alone.
     pub aura_keep_small: bool,
-    pub fov_scale: Option<f32>,
-    pub hud_scale: Option<f32>,
-    pub hud_center_16_9: bool,
-    pub half_vsync: bool,
 }
 
 impl Default for LaunchOptions {
@@ -121,10 +117,6 @@ impl Default for LaunchOptions {
             aura_interior_light: true,
             aura_auto_detail: true,
             aura_keep_small: true,
-            fov_scale: None,
-            hud_scale: None,
-            hud_center_16_9: false,
-            half_vsync: false,
         }
     }
 }
@@ -342,18 +334,6 @@ impl Config {
         ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
-        );
-        ensure!(
-            matches!(options.aura_ray_tracing.as_str(), "light" | "full" | "off"),
-            "Choose a ray tracing mode"
-        );
-        ensure!(
-            options.fov_scale.is_none_or(|v| v.is_finite() && (0.5..=2.0).contains(&v)),
-            "Mip bias must be a finite number"
-        );
-        ensure!(
-            options.hud_scale.is_none_or(|v| v.is_finite() && (0.5..=2.0).contains(&v)),
-            "Mip bias must be a finite number"
         );
         ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),

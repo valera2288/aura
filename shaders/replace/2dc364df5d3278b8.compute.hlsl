@@ -336,7 +336,6 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     int4   topIdx    = int4(-1, -1, -1, -1);
     float4 topWeight = 0.0f;
-    float4 topKey    = 0.0f;
     int    bestFallbackIdx   = -1;
     float  bestFallbackScore = 0.0f;
     int    risIdx            = -1;
@@ -405,24 +404,22 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 if (w > 0.0f)
                 {
                     risWeightSum += w;
-                    float u = max(hash24_to_unit(probeIdx + bnZBits), 1e-7f);
+                    float u = hash24_to_unit(probeIdx + bnZBits);
                     if (u < (w / risWeightSum))
                     {
                         risIdx = (int)probeIdx;
                     }
 
                     uint  minSlot = 0u;
-                    float minK    = topKey.x;
-                    if (topKey.y < minK) { minSlot = 1u; minK = topKey.y; }
-                    if (topKey.z < minK) { minSlot = 2u; minK = topKey.z; }
-                    if (topKey.w < minK) { minSlot = 3u; minK = topKey.w; }
+                    float minW    = topWeight.x;
+                    if (topWeight.y < minW) { minSlot = 1u; minW = topWeight.y; }
+                    if (topWeight.z < minW) { minSlot = 2u; minW = topWeight.z; }
+                    if (topWeight.w < minW) { minSlot = 3u; minW = topWeight.w; }
 
-                    // Se comparan y almacenan claves en topKey, separadas de los pesos en topWeight.
                     float key = exp2(log2(u) / w);
-                    if (key > minK)
+                    if (key > minW)
                     {
                         topIdx    = select(uint4(0u, 1u, 2u, 3u) == minSlot, (int)probeIdx, topIdx);
-                        topKey    = select(uint4(0u, 1u, 2u, 3u) == minSlot, key,           topKey);
                         topWeight = select(uint4(0u, 1u, 2u, 3u) == minSlot, w,             topWeight);
                     }
                 }
@@ -451,13 +448,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float wD = select(dot(bnD, N) > 0.0f, 0.800000012f, 0.0f);
     float wU = select(dot(bnU, N) > 0.0f, 0.800000012f, 0.0f);
 
-    float invBnW    = 1.0f / max(1.0f + wR + wL + wD + wU, 1e-6f);
-    float3 bnAvg    = (bnC + wR * bnR + wL * bnL + wD * bnD + wU * bnU) * invBnW;
-    float bnLenAvg  = (length(bnC) + wR * length(bnR) + wL * length(bnL) + wD * length(bnD) + wU * length(bnU)) * invBnW;
-    float bnAvgLen2 = dot(bnAvg, bnAvg);
-    float3 bnDir    = select((bnAvgLen2 > 1e-12f) & isfinite(bnAvgLen2), bnAvg * rsqrt(bnAvgLen2), N);
-    float3 bentVec  = bnDir * bnLenAvg;
-    float  bentLen  = length(bentVec);
+    float invBnW   = 1.0f / (1.0f + wR + wL + wD + wU);
+    float3 bnAvg   = (bnC + wR * bnR + wL * bnL + wD * bnD + wU * bnU) * invBnW;
+    float bnLenAvg = (length(bnC) + wR * length(bnR) + wL * length(bnL) + wD * length(bnD) + wU * length(bnU)) * invBnW;
+    float3 bentVec = normalize(bnAvg) * bnLenAvg;
+    float  bentLen = length(bentVec);
 
     float4 cbMain224 = asfloat(cbMain.Load4(min(cbMainBase + 224u, RAW_MAX_OFFSET)));
     float3 shDir   = N;
@@ -468,17 +463,15 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float camScale = asfloat(cbCam.Load(min(cbCamBase + 84u, RAW_MAX_OFFSET))); // +80 .y
         float distT    = saturate(0.0500000007f * camScale * cam68.y * invLinearZ);
         float pExp     = lerp(cbMain224.x, select(isFoliage, cbMain224.y, bentPowDefault), distT);
-        aoFinal        = exp2(pExp * log2(max(bentLen, 1e-6f)));
+        aoFinal        = exp2(pExp * log2(bentLen));
 
         float aoWeight = asfloat(cbMain.Load(min(cbMainBase + 220u, RAW_MAX_OFFSET))); // +208 .w
         float aoBlend  = mad(aoWeight, aoFinal - 1.0f, 1.0f);
         coneCos        = saturate(1.0f - aoBlend);
-        if ((aoBlend > 0.0f) & (aoFinal > 1e-6f))
+        if (aoBlend > 0.0f)
         {
             float3 bentUnit = bentVec / aoFinal;
-            float3 lerped = lerp(bentUnit, N, aoBlend);
-            float ll2 = dot(lerped, lerped);
-            shDir = select((ll2 > 1e-12f) & isfinite(ll2), lerped * rsqrt(ll2), N);
+            shDir = normalize(lerp(bentUnit, N, aoBlend));
         }
     }
 
@@ -571,7 +564,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float4 skyUVXform = asfloat(cbTile.Load4(min(cbTileBase + 2224u, RAW_MAX_OFFSET)));
         float3 envSkyTint = asfloat(envBuf.Load3(raw_off(envBase, 1276u)));
 
-        float hTerm  = exp2(skyExp * log2(max(saturate(mad(worldPos.z, cbMain432.x, cbMain432.y)), 1e-6f)));
+        float hTerm  = exp2(skyExp * log2(saturate(mad(worldPos.z, cbMain432.x, cbMain432.y))));
         float skyLod = skyLodMax * saturate(1.0f - hTerm);
         float2 skyUV = mad(skyUVXform.zw, worldPos.xy, skyUVXform.xy);
 
@@ -609,12 +602,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 
     // 8. Store GI roughness/probe-age metadata.
-    const bool hasSelectedProbe = (selectedProbe >= 0);
-    const uint probeMetaIdx = min(select(hasSelectedProbe, asuint(selectedProbe), 0u), BUF_MAX_INDEX);
+    const uint probeMetaIdx = min(asuint(selectedProbe), BUF_MAX_INDEX);
     Buffer<float4> probeAgeBuf = ResourceDescriptorHeap[min(table_word_at(t0Base, 1472u), NULL_VIEW_SLOT)];
-    uint  ageByte = select(hasSelectedProbe, asuint(probeAgeBuf[probeMetaIdx].y), 0u);
+    uint  ageByte = asuint(probeAgeBuf[probeMetaIdx].y);
     float agePow  = asfloat(cbMain.Load(min(cbMainBase + 128u, RAW_MAX_OFFSET)));
-    float ageVal  = exp2(agePow * log2(max(mad(-0.00392156886f, (float)ageByte, 1.0f), 1e-6f)));
+    float ageVal  = exp2(agePow * log2(mad(-0.00392156886f, (float)ageByte, 1.0f)));
 
     float bentDotN = saturate(1.17647052f * dot(shDir * bentLen, N));
     uint  metaWord = select(noProbeFound, 128u, 0u) | ((uint)(7.0f * bentDotN) << 4u) | (uint)(15.0f * ageVal);
@@ -629,18 +621,18 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const bool isEvenPix = ((pixX | pixY) & 1u) == 0u;
 
     RWTexture2D<float4> outSpec1Tex = ResourceDescriptorHeap[min(tab1_320.z, NULL_VIEW_SLOT)];
-    if (!doSpec1 | !hasSelectedProbe)
+    if (!doSpec1)
     {
         outSpec1Tex[pix] = 0.0f;
     }
 
     uint3 selProbeRaw = 0u;
-    if (hasSelectedProbe & (doSpec1 | doSpec2 | isEvenPix))
+    if (doSpec1 | doSpec2 | isEvenPix)
     {
         selProbeRaw = probeBuf.Load3(raw_off(probeBase, asuint(selectedProbe) * 12u));
     }
 
-    if (hasSelectedProbe & (doSpec1 | doSpec2))
+    if (doSpec1 | doSpec2)
     {
         Texture2D<float4> probeAtlasTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2528u), NULL_VIEW_SLOT)];
         float2 invAtlasSize = asfloat(giBuf.Load2(raw_off(giBase, 1812u)));
@@ -717,8 +709,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 float exP   = exp2(1.44269502f * x);
                 float exN   = exp2(-1.44269502f * x);
                 float th    = saturate((exP - exN) / (exP + exN));
-                float aoExp   = max(cbMain224.z, cbMain224.w * (th * th));
-                float aoScale = exp2(log2(max(saturate(bentDotN), 1e-6f)) * aoExp);
+                float aoExp = max(cbMain224.z, cbMain224.w * (th * th));
+                float aoScale = exp2(log2(saturate(bentDotN)) * aoExp);
                 outSpec1Tex[pix] = float4(specRGB * aoScale, 0.0f);
             }
             else
@@ -730,7 +722,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 
     // 10. Half-resolution 6-5-5 probe depth-offset output (even pixels only).
-    if (hasSelectedProbe & isEvenPix)
+    if (isEvenPix)
     {
         float2 pNdc = float2(
             mad(cam68.z + cam68.z, (float)(selProbeRaw.x & 8191u) + 0.5f, -1.0f),
@@ -745,7 +737,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float c0 = saturate((float)(p16 & 63u) * 0.0158730168f);
         float c1 = saturate((float)((p16 >> 6u) & 31u) * 0.0322580636f);
         float c2 = saturate((float)((p16 >> 11u) & 31u) * 0.0322580636f);
-        c0 = select(abs(invRange) > 1e-6f, saturate(mad(invRange, c0, dz) / invRange), c0);
+        c0 = saturate(mad(invRange, c0, dz) / invRange);
 
         uint packed16 = (uint)(63.0f * c0) | ((uint)(31.0f * c1) << 6u) | ((uint)(31.0f * c2) << 11u);
         RWTexture2D<float4> outHalfTex = ResourceDescriptorHeap[min(tab1_448.z, NULL_VIEW_SLOT)];

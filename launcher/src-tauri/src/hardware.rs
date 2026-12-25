@@ -5,9 +5,6 @@ use serde::Serialize;
 pub struct Hardware {
     pub gpu: Option<String>,
     vram_bytes: Option<usize>,
-    ram_bytes: Option<u64>,
-    display_width: Option<u32>,
-    display_height: Option<u32>,
     logical_cores: usize,
     os: String,
 }
@@ -21,7 +18,7 @@ pub fn detect() -> Hardware {
                 CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
                 DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6,
             },
-            System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW},
+            System::SystemInformation::OSVERSIONINFOW,
         },
         core::Interface,
     };
@@ -51,33 +48,10 @@ pub fn detect() -> Hardware {
                             )
                             .ok()
                     })
-                    .filter_map(|adapter| {
-                        let desc = adapter.GetDesc1().ok()?;
-                        Some((adapter, desc))
-                    })
-                    .find(|(_, desc)| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+                    .filter_map(|adapter| adapter.GetDesc1().ok())
+                    .find(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
             })
     };
-    let (display_width, display_height) = {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn GetSystemMetrics(index: i32) -> i32;
-        }
-        // SAFETY: consulta simple de dimensiones del monitor principal sin anadir features ni dependencias.
-        let (w, h) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) };
-        if w > 0 && h > 0 {
-            (Some(w as u32), Some(h as u32))
-        } else {
-            (None, None)
-        }
-    };
-    let mut mem = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: estructura MEMORYSTATUSEX con dwLength inicializado.
-    let ram_bytes = unsafe { GlobalMemoryStatusEx(&mut mem).is_ok() }.then_some(mem.ullTotalPhys);
-    let desc = adapter.map(|(_, d)| d);
     let os = if unsafe { RtlGetVersion(&mut version) }.is_ok() {
         let name = if version.dwBuildNumber >= 22000 {
             "Windows 11"
@@ -92,15 +66,12 @@ pub fn detect() -> Hardware {
         "Windows".into()
     };
     Hardware {
-        gpu: desc.as_ref().map(|desc| {
+        gpu: adapter.as_ref().map(|desc| {
             String::from_utf16_lossy(&desc.Description)
                 .trim_end_matches('\0')
                 .to_owned()
         }),
-        vram_bytes: desc.map(|desc| desc.DedicatedVideoMemory),
-        ram_bytes,
-        display_width,
-        display_height,
+        vram_bytes: adapter.map(|desc| desc.DedicatedVideoMemory),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
     }
@@ -111,9 +82,6 @@ pub fn detect() -> Hardware {
     Hardware {
         gpu: None,
         vram_bytes: None,
-        ram_bytes: None,
-        display_width: None,
-        display_height: None,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
     }

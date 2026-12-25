@@ -726,7 +726,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             })
             .collect();
         let sizes: Vec<(u64, u64)> = ones.iter().map(|o| (o.size, o.alignment)).collect();
-        let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares, alias_overlap_limit());
+        let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares);
         let mut placed: Vec<(u64, u64, usize)> =
             (0..ones.len()).filter(|&i| whole[i]).map(|i| (offsets[i], offsets[i] + ones[i].size, i)).collect();
         for (i, map) in maps.into_iter().enumerate() {
@@ -881,7 +881,6 @@ fn tile_layout(
     whole: &[bool],
     pages_of: &[Vec<[usize; 2]>],
     shares: &[Vec<bool>],
-    limit_overlap: bool,
 ) -> (Vec<u64>, Vec<Option<Vec<u32>>>, u64) {
     let tile = PAGE as u64;
     let n = sizes.len();
@@ -944,12 +943,9 @@ fn tile_layout(
     let whole_tiles = on.len();
     for page in rest {
         let members = &over[&page];
-        // Con limite de solapamiento no se reutilizan tiles ajenos mediante shares[i][j].
-        let at = if limit_overlap {
-            None
-        } else {
-            (0..whole_tiles).find(|&t| members.iter().all(|&m| !on[t].contains(&m) && fits(&on[t], m)))
-        };
+        // (Never a tile a member over it is on already: two of its own
+        // tiles would be one.)
+        let at = (0..whole_tiles).find(|&t| members.iter().all(|&m| !on[t].contains(&m) && fits(&on[t], m)));
         let at = at.unwrap_or_else(|| {
             on.push(Vec::new());
             on.len() - 1
@@ -967,13 +963,8 @@ fn tile_layout(
         let Some(map) = maps[i].as_mut() else { continue };
         let mut t = 0;
         while map.len() < tiles_of(i) {
-            if limit_overlap || t == on.len() {
+            if t == on.len() {
                 on.push(Vec::new());
-                let idx = on.len() - 1;
-                on[idx].push(i);
-                map.push(idx as u32);
-                t = on.len();
-                continue;
             }
             if !on[t].contains(&i) && takes(&on, t, i) {
                 on[t].push(i);
@@ -1237,7 +1228,7 @@ mod overlap_tests {
         // Member 1 detached from shared guest page indices and `shares` cleared.
         let pages_of = vec![vec![[0, 0], [0, 1], [0, 2], [0, 3]], Vec::new()];
         let shares = vec![vec![false; 2]; 2];
-        let (_offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares, true);
+        let (_offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares);
         let a = maps[0].as_ref().unwrap();
         let b = maps[1].as_ref().unwrap();
         assert_eq!(a.len(), 4);
@@ -1295,7 +1286,7 @@ mod tiled_layout_tests {
         let mut shares = vec![vec![false; 3]; 3];
         shares[0][1] = true;
         shares[1][0] = true;
-        let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares, false);
+        let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares);
         // The whole one on its own pages; 1 over its page, then on 0's
         // second tile (they share), then a new tile (not 2's).
         assert_eq!(offsets[0], 0);
@@ -1353,7 +1344,7 @@ mod tiled_layout_tests {
                     shares[i][j] = i != j && pages_of[i].iter().any(|p| pages_of[j].contains(p));
                 }
             }
-            let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares, false);
+            let (offsets, maps, top) = tile_layout(&sizes, &whole, &pages_of, &shares);
             let mut on: Vec<Vec<usize>> = vec![Vec::new(); top as usize];
             for i in 0..n {
                 if whole[i] {
