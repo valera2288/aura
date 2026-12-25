@@ -283,7 +283,7 @@ fn keep_small_categories(own: u64) -> bool {
         Some(mb) => mb.min(1024) << 20,
         // Por defecto se conservan categorias pequenas cuando la VRAM real es menor a 10 GiB.
         None => {
-            if crate::cardmem::figures().is_some_and(|f| f.budget < (10 << 30)) {
+            if !cfg!(test) && crate::cardmem::figures().is_some_and(|f| f.budget < (10 << 30)) {
                 128 << 20
             } else {
                 0
