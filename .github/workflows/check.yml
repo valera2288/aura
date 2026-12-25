@@ -40,6 +40,8 @@ jobs:
       - name: Install pnpm
         run: npm install --global pnpm@11.21.0
       - name: Check runtime and launcher
+        env:
+          RUST_TEST_THREADS: '1'
         run: .\scripts\check.ps1
       - name: Build release aura.exe
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
