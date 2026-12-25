@@ -3570,8 +3570,8 @@ fn phys_low_bytes() -> u64 {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or_else(
                 || {
-                    // En equipos de hasta 16 GiB RAM subimos el umbral para reducir thrashing.
-                    if total_ram_gib().is_some_and(|gib| gib <= 16) {
+                    // En equipos de hasta 16 GiB RAM (no tests) bajamos el umbral para no quedar en 2 hilos.
+                    if !cfg!(test) && total_ram_gib().is_some_and(|gib| gib <= 16) {
                         1280 << 20
                     } else {
                         COMMIT_LOW_BYTES
