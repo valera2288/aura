@@ -367,8 +367,8 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
     const bool target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     D3D12MA::Allocation* allocation = nullptr;
     HRESULT hr;
-    const UINT64 compact_block = 32ULL << 20;
-    const UINT64 committed_over = target || heaps->block <= compact_block ? heaps->block : XLARGE_MOST;
+    // En bloques de 32 MiB o menores no se desperdicia un bloque entero para texturas de 16-32 MiB.
+    const UINT64 committed_over = target ? heaps->block : (heaps->block < XLARGE_MOST ? heaps->block : XLARGE_MOST);
     int pool = -1;
     if (info->SizeInBytes > committed_over || desc->SampleDesc.Count > 1) {
         D3D12MA::ALLOCATION_DESC own = {};
@@ -525,27 +525,40 @@ static HRESULT relocate(Heaps* heaps, ID3D12Device* device, ID3D12Resource* old,
     in.CustomPool = heaps->pools[pool];
     in.Flags = D3D12MA::ALLOCATION_FLAG_STRATEGY_MIN_MEMORY | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
     D3D12MA::Allocation* allocation = nullptr;
-    HRESULT hr = heaps->allocator->AllocateMemory(&in, &info, &allocation);
-    if (FAILED(hr)) return hr;
-    // Only into a heap that holds more than the one it leaves, or the move frees nothing.
+    D3D12MA::Allocation* skipped[4] = {};
+    int skipped_n = 0;
     bool denser = false;
-    try {
-        if (allocation->GetHeap() != old_heap) {
-            std::lock_guard<std::mutex> g(heaps->lock);
-            auto at = heaps->taken.find(allocation->GetHeap());
-            auto was = heaps->taken.find(old_heap);
-            const UINT64 there = at == heaps->taken.end() ? 0 : at->second.taken;
-            const UINT64 here = was == heaps->taken.end() ? 0 : was->second.taken;
-            denser = there >= here;
+    HRESULT hr = E_FAIL;
+    // Reintenta hasta 4 veces si la primera asignacion cae en un heap disperso.
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        D3D12MA::Allocation* candidate = nullptr;
+        hr = heaps->allocator->AllocateMemory(&in, &info, &candidate);
+        if (FAILED(hr)) break;
+        bool ok = false;
+        try {
+            if (candidate->GetHeap() != old_heap) {
+                std::lock_guard<std::mutex> g(heaps->lock);
+                auto at = heaps->taken.find(candidate->GetHeap());
+                auto was = heaps->taken.find(old_heap);
+                const UINT64 there = at == heaps->taken.end() ? 0 : at->second.taken;
+                const UINT64 here = was == heaps->taken.end() ? 0 : was->second.taken;
+                ok = there >= here;
+            }
+        } catch (...) {
+            candidate->Release();
+            for (int k = 0; k < skipped_n; ++k) skipped[k]->Release();
+            throw;
         }
-    } catch (...) {
-        // Nothing holds the allocation yet.
-        allocation->Release();
-        throw;
+        if (ok) {
+            allocation = candidate;
+            denser = true;
+            break;
+        }
+        skipped[skipped_n++] = candidate;
     }
-    if (!denser) {
-        allocation->Release();
-        return E_FAIL;
+    for (int k = 0; k < skipped_n; ++k) skipped[k]->Release();
+    if (!denser || !allocation) {
+        return FAILED(hr) ? hr : E_FAIL;
     }
     *bytes = allocation->GetSize();
     Piece* piece = piece_for(heaps, allocation, pool);

@@ -609,13 +609,21 @@ pub(crate) fn dispatch(
     } else {
         std::ptr::null_mut()
     };
+    // Conecta el filtro de nitidez (RCAS/CAS) a la salida de XeSS.
+    let hdr = ctx.flags & FFX_HDR != 0;
+    let out = output.as_raw();
+    let sharpen_src = crate::sharpen::prepare_dlss_target(out, hdr);
+    let xess_out = sharpen_src.as_ref().map_or(out, |(r, _, _)| {
+        list.keep(r);
+        r.as_raw()
+    });
     let params = ExecuteParams {
         color: color.as_raw(),
         velocity: vectors.as_raw(),
         depth: depth.as_raw(),
         exposure_scale: exposure_texture,
         responsive_mask: std::ptr::null_mut(),
-        output: output.as_raw(),
+        output: xess_out,
         jitter,
         exposure: 1.0,
         reset_history: u32::from(d.reset || !s.evaluated),
@@ -641,6 +649,9 @@ pub(crate) fn dispatch(
     if result < SUCCESS {
         once_failed("executing", result);
         return Err(());
+    }
+    if let Some((src, strength, mode)) = sharpen_src {
+        crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
     }
     runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = true;
     EVALUATED.fetch_add(1, Relaxed);

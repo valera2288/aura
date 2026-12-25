@@ -125,6 +125,28 @@ pub(crate) fn dirty4k() -> bool {
     *ON.get_or_init(|| !matches!(std::env::var("LARP_DIRTY_4K").as_deref(), Ok("0")))
 }
 
+fn sub_journal_read(
+    shard: usize,
+) -> std::sync::RwLockReadGuard<'static, std::collections::BTreeMap<usize, (u64, u64, u16)>> {
+    let lock = &SUB_JOURNALS[shard];
+    match lock.try_read() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => lock.read().unwrap_or_else(|e| e.into_inner()),
+    }
+}
+
+fn sub_journal_write(
+    shard: usize,
+) -> std::sync::RwLockWriteGuard<'static, std::collections::BTreeMap<usize, (u64, u64, u16)>> {
+    let lock = &SUB_JOURNALS[shard];
+    match lock.try_write() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => lock.write().unwrap_or_else(|e| e.into_inner()),
+    }
+}
+
 /// Returns `(page, last_ask, prev_ask, mask_4k)` entries in page order for
 /// `[start, end)` when `LARP_DIRTY_4K` is enabled.
 pub(crate) fn subpages(start: usize, end: usize) -> Vec<(usize, u64, u64, u16)> {
@@ -135,9 +157,7 @@ pub(crate) fn subpages(start: usize, end: usize) -> Vec<(usize, u64, u64, u16)> 
     let s0 = first >> JOURNAL_PAGE_STRIPE_SHIFT;
     let s1 = (last - 1) >> JOURNAL_PAGE_STRIPE_SHIFT;
     if s0 == s1 {
-        let sub = SUB_JOURNALS[journal_shard(first)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        let sub = sub_journal_read(journal_shard(first));
         return sub
             .range(first..last)
             .map(|(&p, &(a, b, m))| (p, a, b, m))
@@ -147,9 +167,7 @@ pub(crate) fn subpages(start: usize, end: usize) -> Vec<(usize, u64, u64, u16)> 
     for stripe in s0..=s1 {
         let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
         let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
-        let sub = SUB_JOURNALS[stripe & (JOURNAL_SHARDS - 1)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        let sub = sub_journal_read(stripe & (JOURNAL_SHARDS - 1));
         out.extend(sub.range(lo..hi).map(|(&p, &(a, b, m))| (p, a, b, m)));
     }
     out
@@ -324,12 +342,12 @@ fn journal_record_and_read_marked(
             }
         }
         if track_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
+            let mut sub = sub_journal_write(shard);
             for (page, before, mask) in prevs {
                 record_sub_entry(&mut sub, page, now, before, mask);
             }
         } else if clear_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
+            let mut sub = sub_journal_write(shard);
             for (page, before, _) in prevs {
                 promote_sub_whole(&mut sub, page, now, before);
             }
@@ -356,12 +374,12 @@ fn journal_record_and_read_marked(
             }
         }
         if track_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
+            let mut sub = sub_journal_write(shard);
             for (page, before, mask) in prevs {
                 record_sub_entry(&mut sub, page, now, before, mask);
             }
         } else if clear_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
+            let mut sub = sub_journal_write(shard);
             for (page, before, _) in prevs {
                 promote_sub_whole(&mut sub, page, now, before);
             }
@@ -397,7 +415,7 @@ fn journal_record_range(first: usize, last: usize, now: u64) {
         }
         bump_region_epochs(lo * PAGE, hi * PAGE);
         if clear_sub && !prevs.is_empty() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
+            let mut sub = sub_journal_write(shard);
             for (page, before) in prevs {
                 promote_sub_whole(&mut sub, page, now, before);
             }
@@ -421,7 +439,7 @@ fn journal_clear_range(first: usize, last: usize) {
             j.clear_range(lo, hi);
         }
         if dirty4k() {
-            let mut sub = SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner());
+            let mut sub = sub_journal_write(shard);
             let keys: Vec<usize> = sub.range(lo..hi).map(|(&p, _)| p).collect();
             for p in keys {
                 sub.remove(&p);
@@ -614,11 +632,22 @@ fn ask_ahead_ranges(ranges: &[(usize, usize)], allow_singletons: bool) -> Vec<(u
     if allow_singletons {
         // A failed batch can leave uncovered ranges when it splits down
         // to individual pieces. Ask about those once for the submission.
+        let mut added: Vec<(usize, usize)> = Vec::new();
         for (first, last) in pieces {
-            if !ahead_contains(&covered, first, last) && ask_kernel(first, last) {
-                covered.push((first, last));
-                merge_page_intervals(&mut covered);
+            if !ahead_contains(&covered, first, last)
+                && !added.last().is_some_and(|&(_, l)| l >= last)
+                && ask_kernel(first, last)
+            {
+                if let Some(prev) = added.last_mut().filter(|&&mut (_, l)| first <= l) {
+                    prev.1 = prev.1.max(last);
+                } else {
+                    added.push((first, last));
+                }
             }
+        }
+        if !added.is_empty() {
+            covered.extend(added);
+            merge_page_intervals(&mut covered);
         }
     }
     covered
@@ -1450,7 +1479,7 @@ impl Bits {
             let Some(piece) = self.piece(word) else {
                 return false;
             };
-            if piece[word % BITS_WORDS].load(Ordering::SeqCst) & mask != mask {
+            if piece[word % BITS_WORDS].load(Ordering::Acquire) & mask != mask {
                 return false;
             }
             block = until;

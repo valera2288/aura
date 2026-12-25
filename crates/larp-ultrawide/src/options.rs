@@ -8,7 +8,7 @@ const HEADER: &str = "// GTA VI ultrawide options for VIctory. Edit, save, then 
 ";
 
 /// (first key, text): one block per option, so an older file can be topped up with the ones it lacks.
-const BLOCKS: [(&str, &str); 10] = [
+const BLOCKS: [(&str, &str); 11] = [
     ("auto_res", "
 // Automatic resolution: true = while res_x and res_y below are empty, use the monitor's own resolution (the HUD
 // and menus scale to it). false or empty = off (the game keeps its own resolution).
@@ -47,6 +47,10 @@ hud_scale =
 // Loading screen artwork on screens that are not 16:9. fit = the whole picture with black bars at the sides,
 // fill = the game's own way (zoomed to fill the screen, top and bottom cut off). Empty = fit.
 loading_art = fit
+"),
+    ("center_hud_16_9", "
+// Center HUD inside a 16:9 box on ultrawide displays (skips the 0x32BE289 bypass patch). true or false.
+center_hud_16_9 = false
 "),
     ("disable_upscaling", "
 // Turn off upscaling so the game renders at full native resolution (sharper, heavier on the GPU):
@@ -154,6 +158,8 @@ pub struct Options {
     pub borderless: Borderless,
     /// Loading screen art zoomed to fill the screen (the game's own way) instead of fitted with bars.
     pub loading_fill: bool,
+    /// Centra el HUD en una caja 16:9 cuando es true (no parchea 0x32BE289).
+    pub center_hud_16_9: bool,
     /// VODKA: started for its own Resolution option (a size the title does not list). VODKA sizes the back-buffer
     /// block, the render-target heaps and the page pool itself (from that size, at stock-byte-checked sites), so
     /// those are left alone here; only the resolution, aspect and UI patches are made.
@@ -207,7 +213,38 @@ pub fn options() -> Options {
             None => eprintln!("uw: auto_res: monitor size unknown or out of range; resolution left alone"),
         }
     }
+    apply_env_overrides(&mut o);
     o
+}
+
+/// Aplica variables de entorno tanto en modo normal como en modo hosted.
+pub fn apply_env_overrides(o: &mut Options) {
+    if let Ok(raw) = std::env::var("LARP_FOV_SCALE")
+        && let Ok(v) = raw.trim().parse::<f64>()
+        && (0.5..=2.0).contains(&v)
+    {
+        o.fov = ((v - 1.0).abs() > 1e-6).then_some(v);
+    }
+    if let Ok(raw) = std::env::var("LARP_HUD_SCALE")
+        && let Ok(v) = raw.trim().parse::<f64>()
+        && (0.8..=2.0).contains(&v)
+    {
+        o.hud_scale = Some(v);
+    }
+    if let Ok(raw) = std::env::var("LARP_LOADING_ART") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fill" => o.loading_fill = true,
+            "fit" => o.loading_fill = false,
+            _ => {}
+        }
+    }
+    if let Ok(raw) = std::env::var("LARP_HUD_CENTER_16_9") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => o.center_hud_16_9 = true,
+            "0" | "false" | "no" | "off" => o.center_hud_16_9 = false,
+            _ => {}
+        }
+    }
 }
 
 /// The primary monitor's size in pixels, if it is inside the range res_x/res_y accept.
@@ -270,7 +307,8 @@ fn parse(text: &str) -> Options {
             false
         }
     };
-    Options { res, auto_res, fov, hud_scale, disable_upscaling, ignore_gamever, borderless, loading_fill, hosted: false }
+    let center_hud_16_9 = on("center_hud_16_9");
+    Options { res, auto_res, fov, hud_scale, disable_upscaling, ignore_gamever, borderless, loading_fill, center_hud_16_9, hosted: false }
 }
 
 #[cfg(test)]

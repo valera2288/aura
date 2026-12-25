@@ -123,7 +123,13 @@ impl Figures {
     /// of it, at least [`MARGIN_LEAST`].
     /// (LarpCity PR #5691.)
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        // Margen mayor en tarjetas < 7 GiB para evitar paginacion en WDDM.
+        let margin = if self.budget < (7 << 30) {
+            (self.budget / 14).max(288 << 20)
+        } else {
+            (self.budget / 32).max(MARGIN_LEAST)
+        };
+        self.budget.saturating_sub(margin)
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -569,7 +575,8 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
-    crate::rr::ready() || crate::dlssfg::generated_each() > 0
+    // Incluye DLSS, FSR y XeSS (dlss::on() devuelve true cuando el escalador no es OWN).
+    crate::rr::ready() || crate::dlssfg::generated_each() > 0 || crate::dlss::on()
 }
 
 fn placement_room() -> u64 {
@@ -786,10 +793,10 @@ mod tests {
     #[test]
     fn a_small_cards_target_leaves_a_thirty_second_of_its_budget() {
         let f = |budget: u64| Figures { budget, system: budget, used: 0 };
-        // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
-        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
-        // A small budget keeps the least margin.
-        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
+        // En tarjetas < 7 GiB el margen es (budget / 14).max(288 MiB).
+        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 14 - 1);
+        assert_eq!(f(4096 << 20).target(), (4096 << 20) - ((4096 << 20) / 14));
+        assert_eq!(f(3072 << 20).target(), (3072 - 288) << 20);
         // A large one a thirty-second.
         assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
     }

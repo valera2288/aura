@@ -509,8 +509,8 @@ impl Module {
                         let name = self.funcs[*f as usize].name.as_str();
                         if name == "dx.op.unary.f32" {
                             match args.first().and_then(|&op| self.int_value(op)) {
-                                // 21 = Exp, 23 = Log, 25 = Rsqrt
-                                Some(21 | 23 | 25) => true,
+                                // 21 = Exp, 23 = Log, 24 = Sqrt, 25 = Rsqrt
+                                Some(21 | 23 | 24 | 25) => true,
                                 // 6 = FAbs
                                 Some(6) if depth > 0 => {
                                     args.get(1).is_some_and(|&a| self.may_be_non_finite(a, depth - 1))
@@ -1404,7 +1404,8 @@ impl Module {
                             && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
                             && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv)
                         {
-                            w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1f]);
+                            // Se conservan comprobaciones NaN/Inf (0x1c en lugar de 0x1f).
+                            w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1c]);
                         } else {
                             w.record(2, &[rel(*a), rel(*b), *op as u64]);
                         }

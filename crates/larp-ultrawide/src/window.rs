@@ -35,6 +35,11 @@ fn pump() {
 
 /// `want`: the picture's size from the options; without it, the window's own shape is kept.
 pub fn borderless_watcher(mode: Borderless, want: Option<(u32, u32)>) {
+    // Asegura coordenadas fisicas en monitores con escala DPI de Windows.
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    unsafe {
+        let _ = SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+    }
     let pid = unsafe { GetCurrentProcessId() };
     let mut aspect = want.map(|(w, h)| w as f64 / h as f64);
     let mut backdrop: Hwnd = std::ptr::null_mut();

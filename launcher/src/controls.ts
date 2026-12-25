@@ -145,6 +145,26 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'fovScale',
+    label: 'FOV Scale',
+    description: 'Multiplier for camera field of view (0.5 to 2.0).',
+    control: 'decimal',
+    placeholder: '1.0',
+  },
+  {
+    key: 'hudScale',
+    label: 'HUD Scale',
+    description: 'Multiplier for interface scale on wide screens (0.5 to 2.0).',
+    control: 'decimal',
+    placeholder: '1.0',
+  },
+  {
+    key: 'hudCenter169',
+    label: 'Center HUD (16:9)',
+    description: 'Keeps the HUD inside a centered 16:9 area on ultrawide monitors.',
+    control: 'toggle',
+  },
+  {
     key: 'allowTearing',
     label: 'Allow tearing',
     description: 'Reduces input delay. Turn off if you see horizontal lines.',
@@ -154,6 +174,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'vsync',
     label: 'VSync',
     description: 'Prevents screen tearing but can add input delay.',
+    control: 'toggle',
+  },
+  {
+    key: 'halfVsync',
+    label: 'Half-Rate VSync (30 FPS)',
+    description: 'Presents every second refresh (30 FPS on 60 Hz screens).',
     control: 'toggle',
   },
   {
@@ -443,8 +469,12 @@ export const graphicsTabFields: string[] = [
   'hdr',
   'resolution',
   'ultrawide',
+  'fovScale',
+  'hudScale',
+  'hudCenter169',
   'allowTearing',
   'vsync',
+  'halfVsync',
   'frame_rate',
   'texture_detail',
   'gamma',
@@ -689,7 +719,7 @@ export const icons = {
 
 // Mirror the title presets. Runtime eligibility also requires working DLSS and
 // verified memory budgets for the output that the game actually creates.
-const seriesSNative = new Set(['1280x720', '1280x800', '1664x936', '1680x1050', '1920x1080', '1920x1200', '2560x1440'])
+const seriesSNative = new Set(['1280x720', '1280x800', '1664x936', '1680x720', '1680x1050', '1920x1080', '1920x1200', '2048x864', '2560x1080', '2560x1440'])
 
 function outputSize(profile: string, resolution: string): string {
   if (resolution !== 'default') return resolution
@@ -714,7 +744,7 @@ export function renderDimensions(profile: string, resolution: string, mode: stri
   const effective = mode === 'native' && !allowsNative(profile, resolution, upscaler, nvidia) ? 'quality' : mode
   const scale = renderScales.get(effective)
   if (!scale || !/^\d+x\d+$/.test(output) || !['dlss', 'fsr', 'xess'].includes(backend)) return ''
-  const unit = backend === 'dlss' && scale === 1 ? 1 : 16
+  const unit = scale === 1 ? 1 : 16
   return output.split('x').map(Number).map(side =>
     Math.max(1, Math.min(Math.floor(side / unit), Math.round(side * Math.fround(scale) / unit))) * unit
   ).join('×')

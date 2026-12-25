@@ -505,6 +505,8 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
 fn streaming_workers(base: usize, parallelism: usize, ecores: usize) -> usize {
     if ecores >= 4 {
         base.min(ecores)
+    } else if parallelism <= 8 {
+        base.min(2)
     } else if parallelism <= 12 {
         base.min(parallelism.div_ceil(3).max(2))
     } else {
@@ -599,9 +601,16 @@ fn work(scheduler: &'static Scheduler) {
     // so Windows never starves world/map streaming behind game threads on 6C/12T CPUs (#185),
     // while audio workers stay protected at HIGHEST / TIME_CRITICAL.
     unsafe {
+        let prio = if std::thread::available_parallelism().map_or(4, |n| n.get()) <= 8
+            && crate::modules::placement::background_ecores_count() < 4
+        {
+            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL
+        } else {
+            windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL
+        };
         windows_sys::Win32::System::Threading::SetThreadPriority(
             windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL,
+            prio,
         );
     }
     let mut lanes = scheduler.lock();
@@ -1594,7 +1603,7 @@ mod queue_tests {
     #[test]
     fn dstorage_workers_are_capped_by_installed_memory() {
         assert_eq!(streaming_workers(12, 12, 0), 4);
-        assert_eq!(streaming_workers(4, 8, 0), 3);
+        assert_eq!(streaming_workers(4, 8, 0), 2);
         assert_eq!(streaming_workers(4, 6, 0), 2);
         assert_eq!(streaming_workers(1, 1, 0), 1);
         assert_eq!(streaming_workers(2, 2, 0), 2);

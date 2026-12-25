@@ -173,7 +173,7 @@ uint heap_index(uint w) { return min((w << 5u) >> 5u, TITLE_LIMIT); }   // s_loa
 float lmul(float a, float b) { P float r = a * b; return (a == 0.0f || b == 0.0f) ? 0.0f : r; }   // v_mul_legacy_f32
 float fmin_c(float a, float b) { uint o = asuint(a) | asuint(b); P float r = min(a, b); return (o & 0x7fffffffu) == 0u ? asfloat(o) : r; }
 float fmax_c(float a, float b) { uint o = asuint(a) | asuint(b); P float r = max(a, b); return (o & 0x7fffffffu) == 0u ? asfloat(asuint(a) & asuint(b)) : r; }
-float med3(float a, float b, float c) { P float lo = min(a, b); P float r = isnan(a) ? min(lo, c) : max(lo, min(max(a, b), c)); return r; }
+float med3(float a, float b, float c) { bool na = isnan(a), nb = isnan(b), nc = isnan(c); if (na) return nb ? c : (nc ? b : min(b, c)); if (nb) return nc ? a : min(a, c); if (nc) return min(a, b); P float lo = min(a, b); P float r = max(lo, min(max(a, b), c)); return r; }
 float fract_c(float x) { P float f = frac(x); return f >= 1.0f ? asfloat(0x3f7fffffu) : f; }
 float rcp_c(float x) { P float r = 1.0f / x; return r; }
 float sat(float x) { P float r = saturate(x); return r; }

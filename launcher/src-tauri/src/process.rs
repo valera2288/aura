@@ -119,6 +119,14 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     ));
 }
 
+fn is_rtx_gpu() -> bool {
+    crate::hardware::detect().gpu.is_some_and(|gpu| {
+        gpu.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "rtx")
+    })
+}
+
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
 /// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
@@ -251,6 +259,15 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_INT8_DIR",
     "LARP_OWNED",
     "LARP_RT",
+    "LARP_SOFT_RT",
+    "LARP_SOFT_RT_MISS",
+    "LARP_SOFT_RT_VOXELS",
+    "LARP_AMBIENT",
+    "LARP_DYN_LOD",
+    "LARP_STREAM_KEEP_SMALL",
+    "LARP_FOV_SCALE",
+    "LARP_HUD_SCALE",
+    "LARP_HUD_CENTER_16_9",
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
     "LARP_PERF_OVERLAY",
@@ -416,8 +433,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if let Some(mfg) =
-        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
+    } else if is_rtx_gpu()
+        && let Some(mfg) =
+            resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
         // VODKA already configures the unlocker: keep its first-launch menu closed.
@@ -454,8 +472,37 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_OWNED", owned.join(","));
     }
 
+    // Conectamos los ajustes de la pestaña AURA en lugar de forzar LARP_RT=hardware.
+    match launch.aura_ray_tracing.as_str() {
+        "light" => {
+            child
+                .env("LARP_RT", "off")
+                .env("LARP_SOFT_RT", "1")
+                .env("LARP_SOFT_RT_MISS", "1")
+                .env("LARP_SOFT_RT_VOXELS", "1");
+        }
+        "full" => {
+            child
+                .env("LARP_RT", "off")
+                .env("LARP_SOFT_RT", "1")
+                .env("LARP_SOFT_RT_MISS", "0")
+                .env("LARP_SOFT_RT_VOXELS", "0");
+        }
+        _ => {
+            child.env("LARP_RT", "hardware");
+        }
+    }
+    if !launch.aura_interior_light {
+        child.env("LARP_AMBIENT", "0");
+    }
+    if launch.aura_auto_detail {
+        child.env("LARP_DYN_LOD", "15,19,0.6,0.8");
+    }
+    child.env(
+        "LARP_STREAM_KEEP_SMALL",
+        if launch.aura_keep_small { "128" } else { "0" },
+    );
     child
-        .env("LARP_RT", "hardware")
         .env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
@@ -469,6 +516,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             if launch.perf_overlay { "1" } else { "0" },
         )
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+    if let Some(scale) = launch.fov_scale {
+        child.env("LARP_FOV_SCALE", scale.to_string());
+    }
+    if let Some(scale) = launch.hud_scale {
+        child.env("LARP_HUD_SCALE", scale.to_string());
+    }
+    if launch.hud_center_16_9 {
+        child.env("LARP_HUD_CENTER_16_9", "1");
+    }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
@@ -478,7 +534,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if !launch.allow_tearing {
         child.env("LARP_NO_TEARING", "1");
     }
-    if launch.vsync {
+    if launch.half_vsync {
+        child.env("LARP_VSYNC", "2");
+    } else if launch.vsync {
         child.env("LARP_VSYNC", "1");
     }
     if !launch.async_compute {

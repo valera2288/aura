@@ -76,6 +76,17 @@ pub(crate) fn texture_heap_flag(device: &ID3D12Device) -> D3D12_HEAP_FLAGS {
 /// Hands `resource`, created not resident ([`texture_heap_flag`]), to the
 /// paging queue. `false` where that was refused: the caller lets it go and
 /// creates it resident, as before.
+const MAX_FREE_FENCES: usize = 64;
+
+fn push_free(free: &mut Vec<PagingFence>, f: PagingFence) -> Option<PagingFence> {
+    if free.len() < MAX_FREE_FENCES {
+        free.push(f);
+        None
+    } else {
+        Some(f)
+    }
+}
+
 pub(crate) fn enqueue(device: &ID3D12Device, resource: &ID3D12Resource) -> bool {
     let Ok(pageable) = resource.cast::<ID3D12Pageable>() else {
         return false;
@@ -101,9 +112,12 @@ pub(crate) fn enqueue(device: &ID3D12Device, resource: &ID3D12Resource) -> bool 
     // SAFETY: a live pageable of the device and a fence of ours, used by
     // this enqueue alone; the paging queue signals `value` once it is resident.
     let asked = unsafe { paging_device.EnqueueMakeResident(D3D12_RESIDENCY_FLAG_NONE, &[Some(pageable)], &f.fence, value) };
+    let mut dropped = None;
     let mut p = paging();
     if let Err(e) = asked {
-        p.free.push(f);
+        dropped = push_free(&mut p.free, f);
+        drop(p);
+        drop(dropped);
         ASYNC_COUNTS[1].fetch_add(1, Ordering::Relaxed);
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
@@ -120,6 +134,8 @@ pub(crate) fn enqueue(device: &ID3D12Device, resource: &ID3D12Resource) -> bool 
     });
     PENDING.store(p.pending.len() as u64, Ordering::Release);
     ASYNC_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+    drop(p);
+    let _ = dropped;
     true
 }
 
@@ -132,10 +148,13 @@ fn prune(p: &mut Paging, retired: &mut Vec<ID3D12Resource>) {
         if unsafe { p.pending[i].fence.GetCompletedValue() } >= p.pending[i].value {
             let done = p.pending.swap_remove(i);
             retired.push(done.resource);
-            p.free.push(PagingFence {
-                fence: done.fence,
-                value: done.value,
-            });
+            let _ = push_free(
+                &mut p.free,
+                PagingFence {
+                    fence: done.fence,
+                    value: done.value,
+                },
+            );
         } else {
             i += 1;
         }
@@ -214,15 +233,34 @@ pub(crate) fn settle(resource: &ID3D12Resource) {
 }
 
 fn wait_for(fence: &ID3D12Fence, value: u64) {
-    // SAFETY: a null event waits synchronously. On failure, poll until
-    // completion or device removal (GetCompletedValue returns u64::MAX).
+    // Espera acotada verificando perdida de dispositivo para evitar bloqueo infinito.
     unsafe {
         if fence
             .SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())
             .is_err()
         {
-            while fence.GetCompletedValue() < value {
-                std::thread::yield_now();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut spins = 0u32;
+            loop {
+                let done = fence.GetCompletedValue();
+                if done >= value || done == u64::MAX {
+                    break;
+                }
+                if let Some(host) = crate::host::host() {
+                    if host.device.GetDeviceRemovedReason().is_err() {
+                        break;
+                    }
+                }
+                if std::time::Instant::now() >= deadline {
+                    tracing::warn!(value, done, "residency: timeout esperando fence de paginacion");
+                    break;
+                }
+                if spins < 32 {
+                    spins += 1;
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
             }
         }
     }

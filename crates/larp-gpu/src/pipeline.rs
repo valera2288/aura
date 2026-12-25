@@ -527,9 +527,19 @@ fn shed_slot(slot: &OnceLock<Option<Translated>>, container: &[u8], quad: bool, 
     if t.replaced {
         return None;
     }
-    let held = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-    if reload(container, quad).as_deref() != Some(&held[..]) {
-        return None;
+    #[cfg(any(debug_assertions, test))]
+    {
+        let held = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        if reload(container, quad).as_deref() != Some(&held[..]) {
+            return None;
+        }
+    }
+    #[cfg(not(any(debug_assertions, test)))]
+    {
+        let _ = (container, quad, reload);
+        if !crate::shader_cache::is_open() {
+            return None;
+        }
     }
     let taken = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).take()?;
     let len = taken.len() as u64;

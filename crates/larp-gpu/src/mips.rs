@@ -1794,6 +1794,8 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 c.new.0, c.new.1
             )
         });
+        // No se intercambia la textura si faltan niveles por leer.
+        return;
     }
     // The levels it holds already, with nothing brought: no change.
     if c.new.0 == c.new.1 && r.shown.as_ref().is_some_and(|(first, ..)| *first == c.first) {
@@ -2135,12 +2137,17 @@ pub(crate) fn kept_bytes() -> u64 {
 pub(crate) fn submission() {
     static LAST_TRIM_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
     let frame = crate::frame::current();
-    if LAST_TRIM_FRAME.load(Relaxed) == frame || LAST_TRIM_FRAME.swap(frame, Relaxed) == frame {
+    if LAST_TRIM_FRAME.load(Relaxed) == frame {
+        return;
+    }
+    let prev = LAST_TRIM_FRAME.swap(frame, Relaxed);
+    if prev == frame {
         return;
     }
     with_mips(|m| m.store.trim());
-    if compact_enabled() {
-        check_compaction();
+    if compact_enabled() && !check_compaction() {
+        // Si try_lock fallo, se reintenta en la siguiente sumision.
+        LAST_TRIM_FRAME.store(prev, Relaxed);
     }
 }
 
@@ -2226,29 +2233,32 @@ fn single_plane_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
 /// Heap statistics take allocator locks. Check pressure first and sample
 /// fragmentation without holding up streaming workers on the handles lock.
 /// The move itself always rechecks the live handles and the allocator.
-fn check_compaction() {
+fn check_compaction() -> bool {
     static COMPACT_ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let always = *COMPACT_ALWAYS.get_or_init(|| {
         std::env::var("LARP_COMPACT_TEXTURES")
             .is_ok_and(|v| v.trim().eq_ignore_ascii_case("always"))
     });
     let figures = crate::cardmem::figures().map(|f| (f.used, f.target()));
-    let Some(card_over) = compaction_pressure(figures, always) else { return };
-    let Some([_, pooled, all, taken_all]) = crate::texheap::block_usage() else { return };
+    let Some(card_over) = compaction_pressure(figures, always) else { return true };
+    let Some([_, pooled, all, taken_all]) = crate::texheap::block_usage() else { return true };
     let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
     if !crate::texheap::compaction_wanted(pooled, taken, crate::texheap::block(), card_over) {
-        return;
+        return true;
     }
-    let Some((sparse, free)) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS) else { return };
+    let Some((sparse, free)) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS) else { return true };
     if sparse.is_empty() || free == 0 {
-        return;
+        return true;
     }
     // Under pressure we can retry on the next frame if a worker is
     // publishing a change. Never stall a submission for optional upkeep.
-    if let Ok(mut guard) = MIPS.try_lock()
-        && let Some(m) = guard.as_mut()
-    {
-        compact(m, &sparse);
+    if let Ok(mut guard) = MIPS.try_lock() {
+        if let Some(m) = guard.as_mut() {
+            compact(m, &sparse);
+        }
+        true
+    } else {
+        false
     }
 }
 
@@ -2835,7 +2845,8 @@ pub(crate) fn object_asked(handle: u64, words: &[u32; 14], layout: u32) -> AtHan
         Err(answer) => return answer,
     };
     // Made outside the handles' lock (the object names the handle already,
-    // so it lives meanwhile).
+    // so it lives meanwhile). Esperar el aterrizaje antes de exponerla.
+    hosted.wait_landed();
     match hosted.texture(crate::texevents::Maker::Slot) {
         Some(texture) => {
             // The reference acquired above pins the record. Invalidate before

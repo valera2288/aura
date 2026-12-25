@@ -458,7 +458,8 @@ fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
     let ui_plane = if (w, h) == (3840, 2160) {
         0
     } else {
-        let (ui_w, ui_h) = larp_game::settings::ui_plane(w, h);
+        // Incluye hud_scale cuando esta configurado para no quedarse corto en el presupuesto.
+        let (ui_w, ui_h) = larp_ultrawide::effective_ui_size((w, h));
         2 * surface(ui_w, ui_h)
     };
     u32::try_from((ui_plane + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()

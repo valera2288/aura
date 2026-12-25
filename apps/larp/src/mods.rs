@@ -142,6 +142,33 @@ fn mod_dirs() -> Vec<PathBuf> {
 /// then, and the back-buffer block, heaps and page pool stay this layer's
 /// (`hooks` capacities and `backbuffer_budget`, sized from that output).
 /// `game_dir` is the title's folder (its version check).
+/// Configura larp-ultrawide una sola vez antes de `hooks::capacities`;
+/// el parcheo de la imagen se aplica de forma sincrona con [`patch_ultrawide_image`].
+pub fn configure_ultrawide(game_dir: Option<&Path>) -> Option<(u32, u32)> {
+    let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
+    let custom = unlisted_resolution().or_else(|| {
+        larp_hle::settings::output_size().filter(|&(w, h)| !larp_game::settings::title_lists(w, h))
+    });
+    if !toggled && custom.is_none() {
+        return None;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ultrawide"))) else {
+        return None;
+    };
+    let started = larp_ultrawide::configure(dir, game_dir.map(Path::to_path_buf), custom);
+    if started.patching && started.res.is_some() {
+        larp_hle::settings::any_size_patches(larp_ultrawide::settle);
+    }
+    let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
+    tracing::info!(res = %res, patching = started.patching, toggled, hosted = custom.is_some(), "ultrawide configured");
+    started.res
+}
+
+/// Aplica de forma sincrona los parches de ultrawide sobre la imagen mapeada en `base`.
+pub fn patch_ultrawide_image(base: usize) -> bool {
+    larp_ultrawide::patch_image(base)
+}
+
 pub fn start_ultrawide(game_dir: Option<&Path>) {
     let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
     let custom = unlisted_resolution();

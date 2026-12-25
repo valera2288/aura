@@ -121,51 +121,57 @@ impl<'a> Lower<'a> {
             direction: [f[4], f[5], f[6]],
             inverse: [f[7], f[8], f[9]],
         };
+        // En Soft RT con miss no se necesita consultar memoria de nodos ni descriptores.
+        let miss = crate::soft_rt_miss();
         let c = self.cur;
-        let at = match nodes {
-            BvhNodes::Resource => {
-                let src = self
-                    .descriptors
-                    .get(&(site, false))
-                    .copied()
-                    .ok_or("an untracked ray-tracing structure")?;
-                let handle = self.handle(site, src, false, (11, 0))?;
-                // (pointer >> 3) << 6 from the buffer's start.
-                let (kind_bits, k3) = (self.s.m.i32(!7), self.s.m.i32(3));
-                let byte = self.s.m.bin(c, Bin::And, pointer, kind_bits);
-                let byte = self.s.m.bin(c, Bin::Shl, byte, k3);
-                // Plus the bytes the host's raw view begins early by, as
-                // every raw read through a view from a table or the heap
-                // (`shader.rs` `SLOT_SHIFTS`).
-                let byte = match self.view_shift(src)? {
-                    Some(shift) => self.shifted(byte, shift),
-                    None => byte,
-                };
-                NodeAt::Buffer { handle, byte }
-            }
-            BvhNodes::Memory { .. } => {
-                let Operand::Scalar { code, .. } = *rsrc else {
-                    return Err("a ray-tracing structure descriptor not in SGPRs");
-                };
-                let mut words = [pointer; 2];
-                for (k, w) in words.iter_mut().enumerate() {
-                    let v = inst
-                        .read(Reg::S(code + k as u8))
-                        .ok_or("an unread operand")?;
-                    *w = self.i32_of(v)?;
+        let at = if miss {
+            None
+        } else {
+            Some(match nodes {
+                BvhNodes::Resource => {
+                    let src = self
+                        .descriptors
+                        .get(&(site, false))
+                        .copied()
+                        .ok_or("an untracked ray-tracing structure")?;
+                    let handle = self.handle(site, src, false, (11, 0))?;
+                    // (pointer >> 3) << 6 from the buffer's start.
+                    let (kind_bits, k3) = (self.s.m.i32(!7), self.s.m.i32(3));
+                    let byte = self.s.m.bin(c, Bin::And, pointer, kind_bits);
+                    let byte = self.s.m.bin(c, Bin::Shl, byte, k3);
+                    // Plus the bytes the host's raw view begins early by, as
+                    // every raw read through a view from a table or the heap
+                    // (`shader.rs` `SLOT_SHIFTS`).
+                    let byte = match self.view_shift(src)? {
+                        Some(shift) => self.shifted(byte, shift),
+                        None => byte,
+                    };
+                    NodeAt::Buffer { handle, byte }
                 }
-                let (low, high) = self.bvh_address(words[0], words[1], pointer, pointer_high);
-                // One look for the node's copy, before the branches: a
-                // node is 64 bytes on 64, so its first half lies in one
-                // 64 KiB page whatever its kind.
-                let (handle, byte) = self.memory(low, high, guard);
-                NodeAt::Memory {
-                    handle,
-                    byte,
-                    low,
-                    high,
+                BvhNodes::Memory { .. } => {
+                    let Operand::Scalar { code, .. } = *rsrc else {
+                        return Err("a ray-tracing structure descriptor not in SGPRs");
+                    };
+                    let mut words = [pointer; 2];
+                    for (k, w) in words.iter_mut().enumerate() {
+                        let v = inst
+                            .read(Reg::S(code + k as u8))
+                            .ok_or("an unread operand")?;
+                        *w = self.i32_of(v)?;
+                    }
+                    let (low, high) = self.bvh_address(words[0], words[1], pointer, pointer_high);
+                    // One look for the node's copy, before the branches: a
+                    // node is 64 bytes on 64, so its first half lies in one
+                    // 64 KiB page whatever its kind.
+                    let (handle, byte) = self.memory(low, high, guard);
+                    NodeAt::Memory {
+                        handle,
+                        byte,
+                        low,
+                        high,
+                    }
                 }
-            }
+            })
         };
         let zero = self.s.m.i32(0);
         let gate = self.begin_guarded(guard);
@@ -184,7 +190,6 @@ impl<'a> Lower<'a> {
             .m
             .terminate(leaf_block, Term::CondBr(is_triangle, triangle_block, join));
         self.cur = box_block;
-        let miss = crate::soft_rt_miss();
         // A program whose walks answer a hit (`by_hash::OCCLUDED_WALKS`): a box's one child is
         // a triangle node at its own address, and that triangle is hit, so the walk ends on it.
         let lowering = crate::emit::by_hash::current_lowering();
@@ -195,17 +200,8 @@ impl<'a> Lower<'a> {
         let voxels = miss && lowering.voxel_walks;
         let hit = miss && lowering.occluded_walks && !voxels;
         let fallback = if lowering.occluded_walks { 1.0f32 } else { f32::INFINITY };
-        let boxes = if voxels {
-            let t = self.voxel_march(&ray, fallback);
-            let c = self.cur;
-            let infinity = self.s.m.f32(f32::INFINITY.to_bits());
-            let found = self.s.m.cmp(c, pred::OLT, t, infinity);
-            let not_kind = self.s.m.i32(!7u32);
-            let child = self.s.m.bin(c, Bin::And, pointer, not_kind);
-            let none = self.s.m.i32(bvh::NONE);
-            let first = self.s.m.select(c, found, child, none);
-            [first, none, none, none]
-        } else if hit {
+        // El march de voxeles corre solo en triangle_block para evitar trabajo doble.
+        let boxes = if hit || voxels {
             let not_kind = self.s.m.i32(!7u32);
             let child = self.s.m.bin(self.cur, Bin::And, pointer, not_kind);
             let none = self.s.m.i32(bvh::NONE);
@@ -213,7 +209,7 @@ impl<'a> Lower<'a> {
         } else if miss {
             [bvh::NONE; 4].map(|w| self.s.m.i32(w))
         } else {
-            self.bvh_boxes(at, kind, &ray, sort)
+            self.bvh_boxes(at.expect("node location when !miss"), kind, &ray, sort)
         };
         let box_end = self.cur;
         self.s.m.terminate(box_end, Term::Br(join));
@@ -234,7 +230,7 @@ impl<'a> Lower<'a> {
         } else if miss {
             bvh::MISS.map(|f| self.s.m.i32(f.to_bits()))
         } else {
-            self.bvh_triangle(at, kind, &ray)
+            self.bvh_triangle(at.expect("node location when !miss"), kind, &ray)
         };
         let triangle_end = self.cur;
         self.s.m.terminate(triangle_end, Term::Br(join));
@@ -289,9 +285,50 @@ impl<'a> Lower<'a> {
         let (least_step, longest) = (self.s.m.f32(0.05f32.to_bits()), self.s.m.f32(64.0f32.to_bits()));
         let step = self.binary(35, step, least_step);
         let most = self.binary(36, most, longest);
-        let end = self.binary(36, ray.extent, most);
         let origin: [V; 3] = std::array::from_fn(|a| self.s.m.bin(head, Bin::Add, ray.origin[a], shift[a]));
-        let ahead = self.s.m.cmp(head, pred::OLT, start, end);
+        // Recorte del rayo contra la AABB del grid de voxeles [-32..32, -32..32, -16..16].
+        let (inv_max, inv_min) = (
+            self.s.m.f32(f32::MAX.to_bits()),
+            self.s.m.f32((-f32::MAX).to_bits()),
+        );
+        let fzero = self.s.m.f32(0.0f32.to_bits());
+        let halves = [
+            VOXELS_X as f32 * VOXEL_CELL * 0.5,
+            VOXELS_Y as f32 * VOXEL_CELL * 0.5,
+            VOXELS_Z as f32 * VOXEL_CELL * 0.5,
+        ];
+        let mut t_near = [fzero; 3];
+        let mut t_far = [fzero; 3];
+        for a in 0..3 {
+            let inv = self.binary(35, ray.inverse[a], inv_min);
+            let inv = self.binary(36, inv, inv_max);
+            let b_lo = self.s.m.f32((-halves[a]).to_bits());
+            let b_hi = self.s.m.f32(halves[a].to_bits());
+            let d_lo = self.s.m.bin(head, Bin::Sub, b_lo, origin[a]);
+            let d_hi = self.s.m.bin(head, Bin::Sub, b_hi, origin[a]);
+            let t0 = self.s.m.bin(head, Bin::Mul, d_lo, inv);
+            let t1 = self.s.m.bin(head, Bin::Mul, d_hi, inv);
+            t_near[a] = self.binary(36, t0, t1);
+            t_far[a] = self.binary(35, t0, t1);
+        }
+        let t_enter = self.binary(35, t_near[0], t_near[1]);
+        let t_enter = self.binary(35, t_enter, t_near[2]);
+        let t_enter = self.binary(35, t_enter, fzero);
+        let t_exit = self.binary(36, t_far[0], t_far[1]);
+        let t_exit = self.binary(36, t_exit, t_far[2]);
+        // Rayos inversos largos (>1000 m) en sombras lejanas: se recorre el tramo final dentro del grid.
+        let thousand = self.s.m.f32(1000.0f32.to_bits());
+        let is_rev = self.s.m.cmp(head, pred::OGT, ray.extent, thousand);
+        let rev_end = self.s.m.bin(head, Bin::Sub, ray.extent, start);
+        let rev_hi = self.binary(36, rev_end, t_exit);
+        let rev_start = self.s.m.bin(head, Bin::Sub, rev_hi, most);
+        let rev_lo = self.binary(35, t_enter, rev_start);
+        let norm_lo = self.binary(35, start, t_enter);
+        let norm_end = self.binary(36, ray.extent, most);
+        let norm_hi = self.binary(36, norm_end, t_exit);
+        let t_lo = self.s.m.select(head, is_rev, rev_lo, norm_lo);
+        let t_hi = self.s.m.select(head, is_rev, rev_hi, norm_hi);
+        let ahead = self.s.m.cmp(head, pred::OLT, t_lo, t_hi);
         let go = self.s.m.bin(head, Bin::And, valid, ahead);
         let infinity = self.s.m.f32(f32::INFINITY.to_bits());
         let otherwise = self.s.m.f32(fallback.to_bits());
@@ -348,12 +385,12 @@ impl<'a> Lower<'a> {
         let set = self.s.m.cmp(c, pred::NE, bit, k0);
         let occupied = self.s.m.bin(c, Bin::And, set, inside);
         let next = self.s.m.bin(c, Bin::Add, t, step);
-        let more = self.s.m.cmp(c, pred::OLT, next, end);
+        let more = self.s.m.cmp(c, pred::OLT, next, t_hi);
         let yes = self.s.m.bool(true);
         let free = self.s.m.bin(c, Bin::Xor, occupied, yes);
         let again = self.s.m.bin(c, Bin::And, free, more);
         let met = self.s.m.select(c, occupied, t, infinity);
-        self.s.m.set_phi(t, vec![(start, head), (next, c)]);
+        self.s.m.set_phi(t, vec![(t_lo, head), (next, c)]);
         self.s.m.terminate(c, Term::CondBr(again, c, exit));
         self.cur = exit;
         let out = self.s.m.phi(exit, f32t);

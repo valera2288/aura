@@ -302,9 +302,14 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             crate::formatviews::add(crate::formatviews::N::Copies, 1);
             #[cfg(feature = "diagnostics")]
             list.note_op(|| format!("direct alias copy of {source:?} into {placed:?}"));
-            // SAFETY: an open list and live compatible resources (`from` is in
-            // GENERIC_READ / COPY_SOURCE, `to` is in COMMON / COPY_DEST).
-            unsafe { list.list.CopyResource(to, from) };
+            // Barrera explicita COMMON -> COPY_DEST -> COMMON sobre el destino.
+            let common = D3D12_RESOURCE_STATE_COMMON;
+            let written = D3D12_RESOURCE_STATE_COPY_DEST;
+            unsafe {
+                list.list.ResourceBarrier(&[crate::host::transition(to, common, written)]);
+                list.list.CopyResource(to, from);
+                list.list.ResourceBarrier(&[crate::host::transition(to, written, common)]);
+            }
             return true;
         }
         AliasPlan::Through(through) => {
@@ -378,14 +383,18 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             list.list
                 .CopyTextureRegion(&rows(of_written), 0, 0, 0, &part(from, index), None);
         }
-        list.list
-            .ResourceBarrier(&[crate::host::transition(&through.buffer, written, read)]);
+        list.list.ResourceBarrier(&[
+            crate::host::transition(&through.buffer, written, read),
+            crate::host::transition(to, common, written),
+        ]);
         for (index, (_, of_read)) in through.parts.iter().enumerate() {
             list.list
                 .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
         }
-        list.list
-            .ResourceBarrier(&[crate::host::transition(&through.buffer, read, common)]);
+        list.list.ResourceBarrier(&[
+            crate::host::transition(&through.buffer, read, common),
+            crate::host::transition(to, written, common),
+        ]);
     }
     list.keep(&through.buffer);
     true

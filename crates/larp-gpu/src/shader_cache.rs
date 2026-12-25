@@ -38,6 +38,11 @@ pub fn use_shader_cache(dir: PathBuf) {
     }
 }
 
+/// Whether the on-disk shader cache has been opened.
+pub(crate) fn is_open() -> bool {
+    CACHE.get().is_some()
+}
+
 /// Shaders found in the cache and translated since the start.
 pub(crate) fn counts() -> (u64, u64) {
     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))

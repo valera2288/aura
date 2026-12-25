@@ -211,7 +211,24 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for.
 pub fn open() -> Result<(), String> {
-    FOLDER.get_or_init(|| folder().and_then(|dir| read(&dir))).as_ref().map(|_| ()).map_err(Clone::clone)
+    FOLDER
+        .get_or_init(|| {
+            folder().and_then(|dir| read(&dir)).or_else(|err| {
+                #[cfg(windows)]
+                if primary_gather_neutral_enabled() {
+                    let mut files = HashMap::new();
+                    let mut refused = 0u64;
+                    insert_primary_gather_neutral(&mut files, &mut refused);
+                    REFUSED.fetch_add(refused, Relaxed);
+                    tracing::warn!(error = %err, "shader-replace ausente; se usa solo el stub primary_gather_neutral");
+                    return Ok(files);
+                }
+                Err(err)
+            })
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
 }
 
 /// The usable files, read by [`open`] at the start.
@@ -413,35 +430,7 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
         );
     }
     #[cfg(windows)]
-    if primary_gather_neutral_enabled() {
-        let hash = ReplacementHash::parse(PRIMARY_GATHER_HASH).expect("valid PRIMARY_GATHER_HASH");
-        match load_bytes(
-            PathBuf::from("<embedded:primary_gather_neutral.dxil>"),
-            PRIMARY_GATHER_NEUTRAL_DXIL.to_vec(),
-            hash,
-            "compute",
-            ShaderKind::Compute,
-        ) {
-            Ok((key, file)) => {
-                files.insert(key, file);
-                tracing::warn!(
-                    env = "LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL",
-                    hash = PRIMARY_GATHER_HASH,
-                    shader = "Primary_GatherVBuffer_WithFar",
-                    soft_rt = larp_shader::soft_rt(),
-                    soft_rt_miss = larp_shader::soft_rt_miss(),
-                    "LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL: active at startup; embedded neutral stub replaces Primary_GatherVBuffer_WithFar"
-                );
-            }
-            Err(why) => {
-                refused += 1;
-                tracing::error!(
-                    hash = PRIMARY_GATHER_HASH,
-                    "LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL: failed to load embedded neutral stub: {why}"
-                );
-            }
-        }
-    }
+    insert_primary_gather_neutral(&mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
@@ -565,11 +554,50 @@ pub const PRIMARY_GATHER_HASH: &str = "3592426e3e9142d8";
 #[cfg(windows)]
 const PRIMARY_GATHER_NEUTRAL_DXIL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/primary_gather_neutral.dxil"));
 
+#[cfg(windows)]
+fn insert_primary_gather_neutral(files: &mut HashMap<ReplacementKey, File>, refused: &mut u64) {
+    if !primary_gather_neutral_enabled() {
+        return;
+    }
+    let hash = ReplacementHash::parse(PRIMARY_GATHER_HASH).expect("valid PRIMARY_GATHER_HASH");
+    match load_bytes(
+        PathBuf::from("<embedded:primary_gather_neutral.dxil>"),
+        PRIMARY_GATHER_NEUTRAL_DXIL.to_vec(),
+        hash,
+        "compute",
+        ShaderKind::Compute,
+    ) {
+        Ok((key, file)) => {
+            files.insert(key, file);
+            tracing::warn!(
+                env = "LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL",
+                hash = PRIMARY_GATHER_HASH,
+                shader = "Primary_GatherVBuffer_WithFar",
+                soft_rt = larp_shader::soft_rt(),
+                soft_rt_miss = larp_shader::soft_rt_miss(),
+                "LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL: active at startup; embedded neutral stub replaces Primary_GatherVBuffer_WithFar"
+            );
+        }
+        Err(why) => {
+            *refused += 1;
+            tracing::error!(
+                hash = PRIMARY_GATHER_HASH,
+                "LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL: failed to load embedded neutral stub: {why}"
+            );
+        }
+    }
+}
+
 pub fn primary_gather_neutral_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    *ON.get_or_init(|| match std::env::var("LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL") {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" => false,
+            "1" | "on" | "true" => true,
+            _ => larp_shader::soft_rt_miss(),
+        },
+        // En Soft RT sin rayos se activa por defecto; se desactiva con 0/off/false.
+        Err(_) => larp_shader::soft_rt_miss(),
     })
 }
 

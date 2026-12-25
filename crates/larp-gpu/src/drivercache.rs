@@ -58,8 +58,12 @@ fn run(every: u64, trim: bool) {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
     }
     let mut done: Vec<CacheView> = Vec::new();
-    for look in 1..=LOOKS {
-        std::thread::sleep(Duration::from_secs(every));
+    let mut look = 0u64;
+    // Continua recortando durante toda la sesion con intervalo mas espaciado tras 5 pasadas.
+    loop {
+        look = look.saturating_add(1);
+        let wait = if look <= u64::from(LOOKS) { every } else { every.max(120) };
+        std::thread::sleep(Duration::from_secs(wait));
         let t0 = Instant::now();
         let views = find();
         done.retain(|view| views.contains(view));

@@ -264,7 +264,7 @@ fn march() -> [f32; 3] {
     *M.get_or_init(|| {
         let m = [
             env_f32("LARP_SOFT_RT_VOXEL_START", 0.75),
-            env_f32("LARP_SOFT_RT_VOXEL_STEP", 0.25).max(0.05),
+            env_f32("LARP_SOFT_RT_VOXEL_STEP", 0.40).max(0.05),
             env_f32("LARP_SOFT_RT_VOXEL_MOST", 24.0).min(64.0),
         ];
         tracing::info!(start = m[0], step = m[1], most = m[2], "ray tracing proxies (phase 2b): the shadow programs' walks march the voxel grid (LARP_SOFT_RT_VOXELS)");
@@ -339,18 +339,36 @@ fn publish(grid: &[u64], eye: Option<[f32; 3]>) {
     // SAFETY: the grid's bytes fit after the header of a mapped buffer of `VOXEL_BYTES`.
     unsafe { std::ptr::copy_nonoverlapping(grid.as_ptr().cast::<u8>(), at.add(VOXEL_HEADER), NX * NY * NZ / 8) };
     let [start, step, most] = march();
-    for (word, value) in [(0, 0), (1, 0), (2, 0), (3, 1), (4, start.to_bits()), (5, step.to_bits()), (6, most.to_bits())] {
+    let eye = eye.unwrap_or([f32::NAN; 3]);
+    let now = *CAMERA.lock().unwrap_or_else(|e| e.into_inner());
+    // Se calcula el desplazamiento y se escribe todo el encabezado antes de publicar.
+    let (valid, shift) = if let Some(m) = now {
+        let cur = [m[3][0], m[3][1], m[3][2]];
+        let s: [f32; 3] = if shift_on() && eye.iter().chain(cur.iter()).all(|v| v.is_finite()) {
+            std::array::from_fn(|a| cur[a] - eye[a])
+        } else {
+            [0.0; 3]
+        };
+        let far = s.iter().any(|d| d.abs() > 24.0);
+        (u32::from(!far), if far { [0.0; 3] } else { s })
+    } else {
+        (1u32, [0.0; 3])
+    };
+    for (word, value) in [
+        (0, shift[0].to_bits()),
+        (1, shift[1].to_bits()),
+        (2, shift[2].to_bits()),
+        (3, valid),
+        (4, start.to_bits()),
+        (5, step.to_bits()),
+        (6, most.to_bits()),
+    ] {
         header_word(r, k, word, value);
     }
-    let eye = eye.unwrap_or([f32::NAN; 3]);
     for a in 0..3 {
         EYES[k][a].store(eye[a].to_bits(), Relaxed);
     }
     PUBLISHED.store(k, std::sync::atomic::Ordering::Release);
-    let now = *CAMERA.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(m) = now {
-        shift_to([m[3][0], m[3][1], m[3][2]]);
-    }
 }
 
 /// How much of the sky the camera sees over it (bits; NaN: no grid yet), settled over about a second.
@@ -715,7 +733,7 @@ fn fill(grid: &mut [u64], origin: [i32; 3], instances: &[[u32; 16]], bottoms: &H
 /// Adds to `grid` the instances, moved by `offset`; what came of each. [`threads`] threads take
 /// every so manyth instance each, in grids of their own that are joined after.
 fn fill_at(grid: &mut [u64], origin: [i32; 3], offset: [f32; 3], instances: &[&[u32; 16]], bottoms: &HashMap<u64, Arc<Bottom>>) -> Vec<Placed> {
-    if instances.len() <= FEW {
+    if instances.len() <= FEW || threads() <= 1 {
         return instances.iter().map(|d| place(grid, origin, offset, d, bottoms)).collect();
     }
     let mut out = vec![Placed::Nothing; instances.len()];
@@ -783,7 +801,7 @@ fn place(grid: &mut [u64], origin: [i32; 3], offset: [f32; 3], d: &[u32; 16], bo
             if (0..3).any(|k| p[k].max(q[k]).max(s[k]) < lo[k] || p[k].min(q[k]).min(s[k]) > hi[k]) {
                 continue;
             }
-            sample(p, q, s, |cell| {
+            sample_clipped(p, q, s, lo, hi, |cell| {
                 let x = i64::from(cell[0]) - i64::from(origin[0]);
                 let y = i64::from(cell[1]) - i64::from(origin[1]);
                 let z = i64::from(cell[2]) - i64::from(origin[2]);
@@ -831,6 +849,66 @@ fn shape(geos: &[Geo], triangles: u64) -> Option<Bottom> {
     let radius = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt() / 2.0;
     let runs = runs_of(lo, step, &tris);
     Some(Bottom { lo, step, tris, triangles, centre, radius, runs })
+}
+
+/// Recorta un triangulo contra la AABB [lo, hi] antes de muestrear para evitar huecos en techos grandes.
+fn clip_poly_plane(input: &[[f32; 3]], axis: usize, bound: f32, keep_ge: bool, output: &mut Vec<[f32; 3]>) {
+    output.clear();
+    if input.is_empty() {
+        return;
+    }
+    let inside = |p: [f32; 3]| if keep_ge { p[axis] >= bound } else { p[axis] <= bound };
+    let mut prev = input[input.len() - 1];
+    let mut prev_in = inside(prev);
+    for &curr in input {
+        let curr_in = inside(curr);
+        if curr_in != prev_in {
+            let denom = curr[axis] - prev[axis];
+            let t = if denom.abs() > 1e-9 { ((bound - prev[axis]) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let hit: [f32; 3] = std::array::from_fn(|k| prev[k] + (curr[k] - prev[k]) * t);
+            output.push(hit);
+        }
+        if curr_in {
+            output.push(curr);
+        }
+        prev = curr;
+        prev_in = curr_in;
+    }
+}
+
+fn sample_clipped(a: [f32; 3], b: [f32; 3], c: [f32; 3], lo: [f32; 3], hi: [f32; 3], mut out: impl FnMut([i32; 3])) {
+    if !a.iter().chain(&b).chain(&c).all(|v| v.is_finite() && v.abs() < 1e6) {
+        return;
+    }
+    let mut poly = vec![a, b, c];
+    let mut next = Vec::with_capacity(9);
+    for axis in 0..3 {
+        clip_poly_plane(&poly, axis, lo[axis], true, &mut next);
+        std::mem::swap(&mut poly, &mut next);
+        if poly.len() < 3 {
+            return;
+        }
+        clip_poly_plane(&poly, axis, hi[axis], false, &mut next);
+        std::mem::swap(&mut poly, &mut next);
+        if poly.len() < 3 {
+            return;
+        }
+    }
+    let len = |p: [f32; 3], q: [f32; 3]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+    let p0 = poly[0];
+    for k in 1..poly.len() - 1 {
+        let (p1, p2) = (poly[k], poly[k + 1]);
+        let e = len(p0, p1).max(len(p1, p2)).max(len(p2, p0));
+        let n = ((e / (CELL * 0.7)).ceil() as u32).clamp(1, 128);
+        let nf = n as f32;
+        for i in 0..=n {
+            for j in 0..=(n - i) {
+                let (u, v) = (i as f32 / nf, j as f32 / nf);
+                let p: [f32; 3] = std::array::from_fn(|m| p0[m] + (p1[m] - p0[m]) * u + (p2[m] - p0[m]) * v);
+                out(p.map(|x| (x / CELL).floor() as i32));
+            }
+        }
+    }
 }
 
 /// The cells a triangle touches: points over it no further apart than 0.7 of a cell (at most

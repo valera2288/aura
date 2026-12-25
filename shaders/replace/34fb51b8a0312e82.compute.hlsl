@@ -66,17 +66,29 @@ uint raw_off(uint base_off, uint off)
     return min(select(sum < base_off, off, sum), RAW_MAX_OFFSET);
 }
 
+float3 sanitize_rgb(float3 c)
+{
+    return select(isfinite(c), max(c, 0.0f), 0.0f);
+}
+
+float3 safe_normalize(float3 v, float3 fallback)
+{
+    float len2 = dot(v, v);
+    return select((len2 > 1e-12f) & isfinite(len2), v * rsqrt(len2), fallback);
+}
+
 float3 decode_oct(float2 e)
 {
     float nz = 1.0f - abs(e.x) - abs(e.y);
     float t  = saturate(-nz);
     float2 xy = e + select(e >= 0.0f, -t, t);
-    return normalize(float3(xy, nz));
+    return safe_normalize(float3(xy, nz), float3(0.0f, 0.0f, 1.0f));
 }
 
 float2 encode_oct_unorm(float3 n)
 {
-    float invL1 = 1.0f / (abs(n.x) + abs(n.y) + abs(n.z));
+    float l1 = abs(n.x) + abs(n.y) + abs(n.z);
+    float invL1 = select((l1 > 1e-6f) & isfinite(l1), 1.0f / max(l1, 1e-6f), 0.0f);
     float2 oct = n.xy * invL1;
     float negZ = saturate(-n.z * invL1);
     oct += select(oct >= 0.0f, negZ, -negZ);
@@ -97,12 +109,16 @@ uint pack_rgb9e5(float3 rgb)
 
 float3 tonemap_fwd(float3 c, float s)
 {
-    return c / mad(s, dot(c, LUMA_WEIGHTS), 1.0f);
+    float3 sc = sanitize_rgb(c);
+    float denom = mad(s, dot(sc, LUMA_WEIGHTS), 1.0f);
+    return sanitize_rgb(sc / max(denom, 1e-6f));
 }
 
 float3 tonemap_inv(float3 c, float s)
 {
-    return c / mad(-dot(c, LUMA_WEIGHTS), s, 1.0f);
+    float3 sc = sanitize_rgb(c);
+    float denom = mad(-dot(sc, LUMA_WEIGHTS), s, 1.0f);
+    return sanitize_rgb(sc / max(denom, 1e-6f));
 }
 
 float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
@@ -285,7 +301,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float4 r3 = asfloat(cbPrevVP.Load4(min(cbPrevVPBase + 464u, RAW_MAX_OFFSET)));
 
         float3 clipXYW = pos.x * r0.xyw + pos.y * r1.xyw + pos.z * r2.xyw + r3.xyw;
-        float2 clipNdc = clipXYW.xy / clipXYW.z;
+        float safeClipZ = select(abs(clipXYW.z) > 1e-6f, clipXYW.z, select(clipXYW.z < 0.0f, -1e-6f, 1e-6f));
+        float2 clipNdc = clipXYW.xy / safeClipZ;
         float du = mad(-0.5f, clipNdc.x, prevUV.x - 0.5f);
         float dv = prevUV.y - mad(clipNdc.y, -0.5f, 0.5f);
         float uvDiff = sqrt(du * du + dv * dv);
@@ -332,7 +349,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 t  = saturate(-nz);
             float4 ox = ex + select(ex >= 0.0f, -t, t);
             float4 oy = ey + select(ey >= 0.0f, -t, t);
-            float4 invL = rsqrt(ox * ox + oy * oy + nz * nz);
+            float4 len2 = max(ox * ox + oy * oy + nz * nz, 1e-12f);
+            float4 invL = rsqrt(len2);
             float4 ndot = (ox * N.x + oy * N.y + nz * N.z) * invL;
             disocc = select(ndot < 0.75f, 1.0f, disocc);
 
@@ -426,7 +444,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }
 
     // 6. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
-    float3 diffFinal = diffOut * expCur.y;
+    float3 diffFinal = sanitize_rgb(diffOut * expCur.y);
     Texture2D<float4> giFlagsTex = ResourceDescriptorHeap[min(tab1_256.x, NULL_VIEW_SLOT)];
     uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
     bool hasSpec  = ((giFlags >> 2u) & 1u) != 0u;
@@ -476,8 +494,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 mad(pr0.x, prevNdc.x, mad(pr0.y, prevNdc.y, pr0.z)),
                 mad(pr1.x, prevNdc.x, mad(pr1.y, prevNdc.y, pr1.z)),
                 mad(pr2.x, prevNdc.x, mad(pr2.y, prevNdc.y, pr2.z)));
-            float3 prevDir = normalize(prevRay * negMaxPrevDepth);
-            float3 curDir  = normalize(pos);
+            float3 prevDir = safe_normalize(prevRay * negMaxPrevDepth, float3(0.0f, 0.0f, 1.0f));
+            float3 curDir  = safe_normalize(pos, float3(0.0f, 0.0f, 1.0f));
             viewAlign = saturate((-dot(curDir, prevDir) - 0.995000005f) * 200.000198f);
         }
     }
@@ -500,7 +518,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
         }
 
-        float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
+        float3 specFinal = sanitize_rgb(tonemap_inv(tmSpec, tonemapScale) * expCur.y);
 
         if (packSpecFlag != 0u)
         {
@@ -545,7 +563,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             }
         }
 
-        transFinal = transVal * expCur.y;
+        transFinal = sanitize_rgb(transVal * expCur.y);
     }
 
     if (packSpecFlag != 0u)

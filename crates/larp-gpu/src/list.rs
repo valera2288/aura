@@ -2433,7 +2433,8 @@ mod state {
 }
 
 fn count_draw() {
-    DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let shard = COUNT_SHARD.with(|&s| s);
+    DRAWS[shard].0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 
@@ -2517,17 +2518,32 @@ pub(crate) fn take_indirect() -> u64 {
     INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-fn count_dispatch() {
-    DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+const COUNT_SHARDS: usize = 16;
+
+#[repr(align(64))]
+struct CounterShard(std::sync::atomic::AtomicU64);
+
+// Particionamos contadores por línea de caché para evitar contención entre hilos de listas.
+static NEXT_COUNT_SHARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static COUNT_SHARD: usize =
+        NEXT_COUNT_SHARD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (COUNT_SHARDS - 1);
 }
-static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn count_dispatch() {
+    let shard = COUNT_SHARD.with(|&s| s);
+    DISPATCHES[shard].0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+static DRAWS: [CounterShard; COUNT_SHARDS] = [const { CounterShard(std::sync::atomic::AtomicU64::new(0)) }; COUNT_SHARDS];
+static DISPATCHES: [CounterShard; COUNT_SHARDS] = [const { CounterShard(std::sync::atomic::AtomicU64::new(0)) }; COUNT_SHARDS];
 
 /// Draws (any kind, mesh and indirect included) and compute dispatches
 /// recorded since the last call.
 pub(crate) fn take_counts() -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
-    (DRAWS.swap(0, Relaxed), DISPATCHES.swap(0, Relaxed))
+    let draws = DRAWS.iter().map(|s| s.0.swap(0, Relaxed)).sum();
+    let dispatches = DISPATCHES.iter().map(|s| s.0.swap(0, Relaxed)).sum();
+    (draws, dispatches)
 }
 
 /// A GPU wait for a memory value: the list's commands after it run when

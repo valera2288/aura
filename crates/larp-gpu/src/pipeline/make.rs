@@ -203,12 +203,27 @@ fn preload_allowed_for(tier: u8) -> bool {
     } else {
         &PRELOAD_UNSEEN_EXHAUSTED
     };
+    const SAMPLE_STRIDE: u64 = 32;
+    let sample_due = PRELOAD_RAM_CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE);
     if exhausted.load(Ordering::Relaxed) {
+        // Reevaluamos periódicamente para que no quede bloqueado si se libera memoria.
+        if sample_due {
+            let headroom = avail_memory_headroom();
+            let recover_floor = floor.saturating_add(256 << 20);
+            let recovered = if tier == TIER_DRAWN {
+                drawn_headroom_allows_preload(headroom, recover_floor)
+            } else {
+                headroom_allows_preload(headroom, recover_floor)
+            };
+            if recovered {
+                exhausted.store(false, Ordering::Relaxed);
+                return true;
+            }
+        }
         PRELOAD_RAM_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return false;
     }
-    const SAMPLE_STRIDE: u64 = 32;
-    if PRELOAD_RAM_CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
+    if sample_due {
         let headroom = avail_memory_headroom();
         let allowed = if tier == TIER_DRAWN {
             drawn_headroom_allows_preload(headroom, floor)
@@ -1960,7 +1975,16 @@ fn phys_low_bytes() -> u64 {
         std::env::var("LARP_COMPILE_RAM_LOW_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(COMMIT_LOW_BYTES, |mb| mb.clamp(256, 8192) << 20)
+            .map_or_else(
+                || {
+                    if total_ram_gib().is_some_and(|gib| gib <= 16) {
+                        1280 << 20
+                    } else {
+                        COMMIT_LOW_BYTES
+                    }
+                },
+                |mb| mb.clamp(256, 8192) << 20,
+            )
     })
 }
 /// The workers that keep compiling while memory headroom is low.

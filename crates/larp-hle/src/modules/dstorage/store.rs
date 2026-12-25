@@ -196,6 +196,10 @@ pub(crate) fn open(dir: PathBuf) {
                 }
                 Err(error) => {
                     STATE.store(FAILED, Release);
+                    WRITING.store(false, Release);
+                    let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    queue.clear();
+                    PENDING.store(0, Relaxed);
                     tracing::warn!(dir = %dir.display(), %error, "dstorage store: cannot be opened; nothing is stored or served");
                 }
             }

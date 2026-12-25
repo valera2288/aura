@@ -372,14 +372,20 @@ pub const SETTINGS: &[Setting] = &[
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("5120x2160", size(5120, 2160)),
             c("3840x2400", size(3840, 2400)),
             c("3840x2160", size(3840, 2160)),
+            c("3840x1600", size(3840, 1600)),
+            c("3440x1440", size(3440, 1440)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
+            c("2560x1080", size(2560, 1080)),
+            c("2048x864", size(2048, 864)),
             c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
             c("1680x1050", size(1680, 1050)),
             c("1664x936", size(1664, 936)),
+            c("1680x720", size(1680, 720)),
             c("1280x800", size(1280, 800)),
             c("1280x720", size(1280, 720)),
         ],
@@ -841,10 +847,11 @@ mod tests {
             let (w, h) = size_of(c.value);
             assert_eq!(c.text, format!("{w}x{h}"));
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
-            // Every size the title does not list is 16:10, inside
-            // larp-ultrawide's range (640-7680 x 360-4320).
+            // Las resoluciones no nativas admitidas son 16:10 y 21:9 dentro del rango de larp-ultrawide.
             if !title_lists(w, h) {
-                assert_eq!(w * 10, h * 16, "{w}x{h}");
+                let is_16_10 = w * 10 == h * 16;
+                let is_21_9 = matches!((w, h), (1680, 720) | (2048, 864) | (2560, 1080) | (3440, 1440) | (3840, 1600) | (5120, 2160));
+                assert!(is_16_10 || is_21_9, "{w}x{h}");
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }
@@ -854,7 +861,14 @@ mod tests {
         assert_eq!(ui_plane(1920, 1080), (3840, 2160));
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));
-        assert_eq!(output_choice("3440x1440"), None);
+        assert_eq!(output_choice("1680x720"), Some((1680, 720)));
+        assert_eq!(output_choice("2048x864"), Some((2048, 864)));
+        assert_eq!(output_choice("2560x1080"), Some((2560, 1080)));
+        assert_eq!(output_choice("3440x1440"), Some((3440, 1440)));
+        assert_eq!(output_choice("3840x1600"), Some((3840, 1600)));
+        assert_eq!(output_choice("5120x2160"), Some((5120, 2160)));
+        assert!(!title_lists(2560, 1080));
+        assert_eq!(output_choice("1366x768"), None);
     }
 
     #[test]

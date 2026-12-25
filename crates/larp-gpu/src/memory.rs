@@ -583,6 +583,18 @@ pub(crate) fn ready(
         m.frame = frame;
         m.refused.clear();
         m.take_faults();
+        // Libera copias Shadow inactivas para no retener VRAM innecesariamente.
+        let idle: Vec<usize> = m
+            .copies
+            .iter()
+            .enumerate()
+            .filter_map(|(n, c)| c.as_ref().map(|c| (n, c)))
+            .filter(|(_, c)| c.used.get() + IDLE_FRAMES <= frame)
+            .map(|(n, _)| n)
+            .collect();
+        for n in idle {
+            m.give_back(n);
+        }
     }
     for &address in addresses {
         m.name(address);

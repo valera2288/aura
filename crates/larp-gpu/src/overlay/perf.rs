@@ -58,6 +58,11 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
+/// Whether the performance overlay is currently visible (Simple or Full).
+pub(crate) fn shown() -> bool {
+    Size::of(toggles()) != Size::Off
+}
+
 /// Cycles the performance overlay: Off -> Simple -> Full -> Off.
 pub fn toggle() {
     toggles();

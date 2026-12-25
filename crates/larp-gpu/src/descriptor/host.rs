@@ -2040,6 +2040,9 @@ impl HostHeap {
                             }
                             #[cfg(feature = "diagnostics")]
                             super::RECORDS[super::REMADE_KEPT].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else if made.get() == 0 {
+                            // Si el slot nunca mostro nada, escribir neutral_for para evitar basura.
+                            neutral_for(&view, self.cpu(index));
                         }
                         return Some(view);
                     }
@@ -4015,6 +4018,19 @@ fn neutral_texture(host: &crate::host::Host) -> Option<&'static ID3D12Resource> 
 /// Zero samples decode to green in YCoCg and two-channel normals. Give
 /// waiting 2D SRVs a gray sample and use matching nulls for other views.
 fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
+    let raw_format = match view {
+        View::Shader(_, Some(desc)) => Some(desc[0]),
+        View::Placed(false, resource, desc) if resource[0] != 1 => Some(desc[0]),
+        _ => None,
+    };
+    if let Some(fmt) = raw_format {
+        let pc = crate::resource::pc_format(fmt);
+        // Los formatos enteros no deben recibir una textura neutral UNORM.
+        if matches!(pc, 3 | 4 | 7 | 8 | 12 | 14 | 17 | 18 | 22 | 25 | 30 | 32 | 36 | 38 | 42 | 43 | 47 | 50 | 52 | 57 | 59 | 62 | 64) {
+            null_for(view, at);
+            return None;
+        }
+    }
     let dimension = match view {
         View::Shader(_, Some(desc)) => desc[1],
         View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],

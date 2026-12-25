@@ -254,6 +254,10 @@ fn made() -> Option<&'static Ready> {
 }
 
 fn make_ready() -> Option<Ready> {
+    // En Soft RT no se inicializan estructuras DXR 1.1 del host.
+    if larp_shader::soft_rt() {
+        return None;
+    }
     let _zone = larp_tracy::zone!("ray tracing: set-up");
     let host = host()?;
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();

@@ -210,7 +210,8 @@ fn stats() -> &'static Mutex<Stats> {
 /// the incoming bias before applying this module's policy.
 fn console_desc(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
     let mut desc = crate::sampler::console(words);
-    desc.MipLODBias = f32::from_bits(words[11]);
+    // Conserva la combinacion de bias primario y secundario de sampler::level_bias.
+    desc.MipLODBias = crate::sampler::level_bias(f32::from_bits(words[11]), f32::from_bits(words[12]));
     desc
 }
 

@@ -163,9 +163,13 @@ Corner corner(uint i : SV_VertexID) {
 }
 [RootSignature(RS)]
 float4 light(Corner at) : SV_Target {
-    float3 c = max(colour.Load(int3(int2(at.at.xy), 0)).rgb, 0.0);
-    if (decode > 0.0) c = pow(c, 2.2);
-    return float4(c * at.around, 0.0);
+    float3 c = colour.Load(int3(int2(at.at.xy), 0)).rgb;
+    c = any(isnan(c)) || any(isinf(c)) ? 0.0 : max(c, 0.0);
+    // Protege pow frente a cero y valores no finitos en SM 5.1.
+    if (decode > 0.0) c = pow(max(c, 1e-6), 2.2) * step(1e-6, c);
+    float3 lit = c * at.around;
+    lit = any(isnan(lit)) || any(isinf(lit)) ? 0.0 : max(lit, 0.0);
+    return float4(lit, 0.0);
 }
 "#;
 
