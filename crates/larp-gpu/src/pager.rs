@@ -274,21 +274,22 @@ unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIE
 /// (no faces, no textures; run of 11/12); the large one (1029 MB) is
 /// still lowered.
 fn keep_small_categories(own: u64) -> bool {
-    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let max = *MAX.get_or_init(|| {
-        let mb = match std::env::var("LARP_STREAM_KEEP_SMALL") {
-            Ok(v) => v.trim().parse::<u64>().unwrap_or(0),
-            // Por defecto se conservan categorias pequenas cuando la VRAM es menor a 10 GiB.
-            Err(_) => {
-                if crate::cardmem::figures().is_none_or(|f| f.budget < (10 << 30)) {
-                    128
-                } else {
-                    0
-                }
+    static ENV: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let max = match *ENV.get_or_init(|| {
+        std::env::var("LARP_STREAM_KEEP_SMALL")
+            .ok()
+            .map(|v| v.trim().parse::<u64>().unwrap_or(0))
+    }) {
+        Some(mb) => mb.min(1024) << 20,
+        // Por defecto se conservan categorias pequenas cuando la VRAM real es menor a 10 GiB.
+        None => {
+            if crate::cardmem::figures().is_some_and(|f| f.budget < (10 << 30)) {
+                128 << 20
+            } else {
+                0
             }
-        };
-        mb.min(1024) << 20
-    });
+        }
+    };
     max != 0 && own <= max
 }
 
@@ -1257,7 +1258,9 @@ unsafe fn alloc_map_locked_inner(t: &Locked, st: &mut State, map: *mut u8) -> Re
             }
         }
         t.set_used(t.used() - blocks);
-        t.starve();
+        if done > 0 || t.used() > 0 {
+            t.starve();
+        }
         add(REFUSED_MAPS, 1);
         return Err(refusal_kind);
     }
