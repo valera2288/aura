@@ -390,23 +390,26 @@ impl Port {
 /// new one starts whenever more tasks wait than workers idle, so a callback
 /// that blocks on another never starves it. Workers stay for reuse.
 struct Pool {
-    /// Queued tasks and the number of idle workers.
-    state: Mutex<(VecDeque<ScheduledTask>, usize)>,
+    /// Queued tasks, idle workers, and total spawned workers.
+    state: Mutex<(VecDeque<ScheduledTask>, usize, usize)>,
     ready: Condvar,
 }
 
 static POOL: Pool = Pool {
-    state: Mutex::new((VecDeque::new(), 0)),
+    state: Mutex::new((VecDeque::new(), 0, 0)),
     ready: Condvar::new(),
 };
 
 impl Pool {
     fn submit(&'static self, task: ScheduledTask) -> Result<(), ScheduledTask> {
+        let max_workers = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .clamp(2, 4);
         let mut state = lock(&self.state);
         if task.is_canceled() {
             return Err(task);
         }
-        if state.0.len() >= state.1 {
+        if state.0.len() >= state.1 && state.2 < max_workers {
             // Refuse before enqueueing on launch failure. A completion can
             // still use complete_call's inline fallback.
             let worker = std::thread::Builder::new().spawn(move || {
@@ -417,6 +420,7 @@ impl Pool {
             if worker.is_err() {
                 return Err(task);
             }
+            state.2 += 1;
         } else {
             self.ready.notify_one();
         }

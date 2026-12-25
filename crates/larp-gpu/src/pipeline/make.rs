@@ -3568,7 +3568,17 @@ fn phys_low_bytes() -> u64 {
         std::env::var("LARP_COMPILE_RAM_LOW_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(COMMIT_LOW_BYTES, |mb| mb.clamp(256, 8192) << 20)
+            .map_or_else(
+                || {
+                    // En equipos de hasta 16 GiB RAM subimos el umbral para reducir thrashing.
+                    if total_ram_gib().is_some_and(|gib| gib <= 16) {
+                        1280 << 20
+                    } else {
+                        COMMIT_LOW_BYTES
+                    }
+                },
+                |mb| mb.clamp(256, 8192) << 20,
+            )
     })
 }
 const THROTTLED_WORKERS: usize = 2;

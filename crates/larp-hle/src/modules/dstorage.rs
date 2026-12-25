@@ -665,6 +665,9 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
 fn streaming_workers(base: usize, parallelism: usize, ecores: usize) -> usize {
     if ecores >= 4 {
         base.min(ecores)
+    } else if parallelism <= 8 {
+        // En CPU de hasta 8 hilos lógicos limitamos a 2 workers primarios.
+        base.min(2)
     } else if parallelism <= 12 {
         base.min(parallelism.div_ceil(3).max(2))
     } else {
@@ -2261,7 +2264,7 @@ mod queue_tests {
     #[test]
     fn dstorage_workers_are_capped_by_installed_memory() {
         assert_eq!(streaming_workers(12, 12, 0), 4);
-        assert_eq!(streaming_workers(4, 8, 0), 3);
+        assert_eq!(streaming_workers(4, 8, 0), 2);
         assert_eq!(streaming_workers(4, 6, 0), 2);
         assert_eq!(streaming_workers(1, 1, 0), 1);
         assert_eq!(streaming_workers(2, 2, 0), 2);

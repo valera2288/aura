@@ -561,15 +561,22 @@ unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIE
 /// (no faces, no textures; run of 11/12); the large one (1029 MB) is
 /// still lowered.
 fn keep_small_categories(own: u64) -> bool {
-    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let max = *MAX.get_or_init(|| {
+    static ENV: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let max = match *ENV.get_or_init(|| {
         std::env::var("LARP_STREAM_KEEP_SMALL")
             .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(0)
-            .min(1024)
-            << 20
-    });
+            .map(|v| v.trim().parse::<u64>().unwrap_or(0).min(1024) << 20)
+    }) {
+        Some(v) => v,
+        None => {
+            // En GPU de menos de 10 GiB (no tests) protegemos categorias pequenas (128 MiB).
+            if !cfg!(test) && crate::cardmem::figures().is_some_and(|f| f.budget < (10 << 30)) {
+                128 << 20
+            } else {
+                0
+            }
+        }
+    };
     max != 0 && own <= max
 }
 

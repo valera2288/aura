@@ -203,7 +203,7 @@ fn native_allowed(console: Console, upscaler: u32, output: Option<(u32, u32)>) -
         // AURA: FSR's and XeSS's native AA too, at the same sizes and pool checks as DLAA (the
         // render size is the output's whichever upscaler takes it).
         || (matches!(upscaler, DLSS | FSR | XESS | OPTISCALER)
-            && matches!(output, Some((1280, 720 | 800) | (1664, 936) | (1680, 1050) | (1920, 1080 | 1200) | (2560, 1440))))
+            && matches!(output, Some((1280, 720 | 800) | (1664, 936) | (1680, 720 | 1050) | (1920, 1080 | 1200) | (2048, 864) | (2560, 1080 | 1440))))
 }
 
 /// The same decision for F10 and the next frame reset, including Auto's
@@ -462,8 +462,8 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
 fn scaled_size(width: i32, height: i32, scale: f32, backend: u32) -> (i32, i32) {
     // Scaled render targets must agree with the number of full 16x16 tiles.
     // For example, 3440x1440 Balanced rounded to 1995x835 in 0.6.2 (#807).
-    // Native DLAA uses the output rectangle itself, including 1080-line modes.
-    let unit = if matches!(backend, DLSS | OPTISCALER) && scale == 1.0 { 1 } else { GRID };
+    // A escala 1.0 se conserva la resolucion nativa exacta en todos los escaladores.
+    let unit = if scale == 1.0 { 1 } else { GRID };
     let side = |output: i32| {
         let lines = (f64::from(output) * f64::from(scale) / f64::from(unit)).round() as i32;
         lines.min(output / unit).max(1) * unit
@@ -2643,7 +2643,7 @@ mod tests {
     #[test]
     fn series_s_native_requires_checked_pools_dlss_and_an_exact_supported_output() {
         let s = Console::SeriesS;
-        for (w, h) in [(1280, 720), (1280, 800), (1664, 936), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440)] {
+        for (w, h) in [(1280, 720), (1280, 800), (1664, 936), (1680, 720), (1680, 1050), (1920, 1080), (1920, 1200), (2048, 864), (2560, 1080), (2560, 1440)] {
             assert_eq!(resolved_scale(1.0, s, DLSS, Some((w, h))), 1.0);
             assert_eq!(scaled_size(w as i32, h as i32, 1.0, DLSS), (w as i32, h as i32));
         }

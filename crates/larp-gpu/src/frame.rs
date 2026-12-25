@@ -31,6 +31,67 @@ const SIXTIETH: Duration = Duration::from_micros(16_667);
 /// cap frame pacing.
 const SPIN_MARGIN: Duration = Duration::from_micros(1500);
 
+/// Temporizador de alta resolucion en Windows para evitar saltos de 1-15 ms en `sleep`.
+#[cfg(windows)]
+fn sleep_high_res(wait: Duration) {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
+        SetWaitableTimer, WaitForSingleObject,
+    };
+    const TIMER_ALL_ACCESS: u32 = 0x1F_0003;
+    struct HighResTimer(HANDLE);
+    impl Drop for HighResTimer {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: handle creado por CreateWaitableTimerExW en este hilo.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+    thread_local! {
+        static TIMER: Option<HighResTimer> = {
+            // SAFETY: temporizador anonimo local al hilo; nulo si Windows no soporta el flag.
+            let h = unsafe {
+                CreateWaitableTimerExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+            };
+            (!h.is_null()).then_some(HighResTimer(h))
+        };
+    }
+    let ticks = (wait.as_nanos() / 100).min(i64::MAX as u128) as i64;
+    if ticks <= 0 {
+        return;
+    }
+    let armed = TIMER.with(|t| {
+        let Some(timer) = t else { return false };
+        let due = -ticks;
+        // SAFETY: `timer.0` valido en este hilo y `due` relativo en unidades de 100 ns.
+        unsafe {
+            SetWaitableTimer(timer.0, &due, 0, None, std::ptr::null(), 0) != 0
+                && WaitForSingleObject(timer.0, INFINITE) == WAIT_OBJECT_0
+        }
+    });
+    if !armed {
+        std::thread::sleep(wait);
+    }
+}
+
+fn default_sleep(wait: Duration) {
+    #[cfg(windows)]
+    {
+        sleep_high_res(wait);
+    }
+    #[cfg(not(windows))]
+    {
+        std::thread::sleep(wait);
+    }
+}
+
 /// Splits a wait duration into `(coarse_sleep, spin_tail)`: sleeps up to
 /// [`SPIN_MARGIN`] before the deadline and spins the remaining tail.
 fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
@@ -374,26 +435,19 @@ fn steady_length(lengths: &[u32]) -> u32 {
 }
 
 /// How long the frame about to begin is held for an even pace (see [`PACE_FRAMES`]).
-fn even_hold(interval: Duration) -> Duration {
-    if !even_pace_on() {
-        return Duration::ZERO;
-    }
-    let pace = PACE.lock().unwrap_or_else(|e| e.into_inner());
+fn even_hold_for(pace: &Pace, interval: Duration, now: Instant) -> Duration {
     let Some(last) = pace.last else { return Duration::ZERO };
     if pace.n < PACE_FRAMES / 2 {
         return Duration::ZERO;
     }
     let steady = Duration::from_micros(u64::from(steady_length(&pace.lengths[..pace.n])));
     let target = steady.clamp(interval, PACE_MOST.max(interval));
-    target.saturating_sub(last.elapsed())
+    target.saturating_sub(now.saturating_duration_since(last))
 }
 
-/// A frame began now: its predecessor's length joins the record.
-fn frame_began() {
-    let now = Instant::now();
-    let mut pace = PACE.lock().unwrap_or_else(|e| e.into_inner());
+fn record_arrival(pace: &mut Pace, arrived: Instant) {
     if let Some(last) = pace.last {
-        let us = now.duration_since(last).as_micros().min(u128::from(u32::MAX)) as u32;
+        let us = arrived.saturating_duration_since(last).as_micros().min(u128::from(u32::MAX)) as u32;
         // A pause (a load, the menu) is no frame of the scene's.
         if us < 1_000_000 {
             let at = pace.at;
@@ -402,7 +456,26 @@ fn frame_began() {
             pace.n = (pace.n + 1).min(PACE_FRAMES);
         }
     }
-    pace.last = Some(now);
+}
+
+fn mark_started(pace: &mut Pace, started: Instant) {
+    pace.last = Some(started);
+}
+
+fn even_hold(interval: Duration, arrived: Instant) -> Duration {
+    if !even_pace_on() {
+        return Duration::ZERO;
+    }
+    let pace = PACE.lock().unwrap_or_else(|e| e.into_inner());
+    even_hold_for(&pace, interval, arrived)
+}
+
+/// A frame began now: its predecessor's length joins the record before any hold sleep.
+fn frame_began(arrived: Instant, started: Instant) {
+    let mut pace = PACE.lock().unwrap_or_else(|e| e.into_inner());
+    // Medimos hasta la llegada antes de dormir para que el hold no retroalimente la media.
+    record_arrival(&mut pace, arrived);
+    mark_started(&mut pace, started);
 }
 
 /// Device method: blocks until the next tick (or the time-out); an origin
@@ -447,7 +520,7 @@ pub(crate) extern "system" fn wait(
         if kind != ORIGIN && !poll {
             crate::reflex::submit_end_before_pace();
         }
-        wait_until(deadline, Instant::now, std::thread::sleep)
+        wait_until(deadline, Instant::now, default_sleep)
     } else {
         hr = TIMEOUT;
         (Duration::ZERO, Duration::ZERO)
@@ -458,10 +531,11 @@ pub(crate) extern "system" fn wait(
     // AURA: an even pace (`even_hold`): a blocking origin wait holds a frame that would begin
     // sooner than the frames before it.
     let mut blocked = blocked;
+    let arrived = Instant::now();
     if kind == ORIGIN && !poll && !replay && hr == S_OK && limit >= interval {
-        let hold = even_hold(interval).min(limit.saturating_sub(blocked));
+        let hold = even_hold(interval, arrived).min(limit.saturating_sub(blocked));
         if !hold.is_zero() {
-            blocked += wait_until(Instant::now() + hold, Instant::now, std::thread::sleep).0;
+            blocked += wait_until(arrived + hold, Instant::now, default_sleep).0;
         }
     }
     let wait_us = blocked.as_micros() as u64;
@@ -476,7 +550,7 @@ pub(crate) extern "system" fn wait(
     // A frame begun on a time-out takes no tick: its flip still does.
     if issues_token(kind, hr, flags) {
         if hr == S_OK {
-            frame_began();
+            frame_began(arrived, Instant::now());
         }
         // Tokens count frames (consecutive), not ticks.
         let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
@@ -886,5 +960,32 @@ mod even_pace_tests {
         assert_eq!(super::steady_length(&v), 34_000);
         let hitch: Vec<u32> = (0..32).map(|i| if i == 5 { 900_000 } else { 35_000 }).collect();
         assert_eq!(super::steady_length(&hitch), 35_000);
+    }
+
+    #[test]
+    fn even_pace_recovers_after_a_spike_when_measuring_before_hold() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let interval = Duration::from_micros(33_333);
+        let mut pace = super::Pace { last: Some(t0), lengths: [0; super::PACE_FRAMES], n: 0, at: 0 };
+        let mut cursor = t0;
+        for _ in 0..super::PACE_FRAMES {
+            let arrived = cursor + Duration::from_millis(55);
+            let hold = super::even_hold_for(&pace, interval, arrived);
+            super::record_arrival(&mut pace, arrived);
+            let started = arrived + hold;
+            super::mark_started(&mut pace, started);
+            cursor = started;
+        }
+        assert!(super::steady_length(&pace.lengths[..pace.n]) >= 54_000);
+        for _ in 0..super::PACE_FRAMES {
+            let arrived = cursor + Duration::from_millis(34);
+            let hold = super::even_hold_for(&pace, interval, arrived);
+            super::record_arrival(&mut pace, arrived);
+            let started = arrived + hold;
+            super::mark_started(&mut pace, started);
+            cursor = started;
+        }
+        assert!(super::steady_length(&pace.lengths[..pace.n]) <= 36_000);
     }
 }

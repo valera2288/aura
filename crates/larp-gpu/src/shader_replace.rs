@@ -1194,9 +1194,14 @@ const PRIMARY_GATHER_NEUTRAL_DXIL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"
 
 pub fn primary_gather_neutral_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    *ON.get_or_init(|| match std::env::var("LARP_SOFT_RT_PRIMARY_GATHER_NEUTRAL") {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" => false,
+            "1" | "on" | "true" => true,
+            _ => larp_shader::soft_rt_miss(),
+        },
+        // En Soft RT sin rayos se activa por defecto; se desactiva con 0/off/false.
+        Err(_) => larp_shader::soft_rt_miss(),
     })
 }
 

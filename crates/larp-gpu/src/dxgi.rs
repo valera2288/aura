@@ -225,7 +225,15 @@ const _: () = assert!(size_of::<Mode>() == 32);
 fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        let size = (3840, 2160);
+        // Reporta la resolucion pedida por entorno si es valida; si no, 3840x2160.
+        let parsed = std::env::var("LARP_RESOLUTION").ok().and_then(|raw| {
+            let s = raw.trim().to_ascii_lowercase();
+            let (ws, hs) = s.split_once('x')?;
+            let w: u32 = ws.trim().parse().ok()?;
+            let h: u32 = hs.trim().parse().ok()?;
+            ((640..=7680).contains(&w) && (360..=4320).contains(&h)).then_some((w, h))
+        });
+        let size = parsed.unwrap_or((3840, 2160));
         tracing::info!(width = size.0, height = size.1, "display: the mode reported to the title");
         size
     })

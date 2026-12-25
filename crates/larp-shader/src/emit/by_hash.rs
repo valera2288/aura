@@ -685,10 +685,11 @@ fn occluded_walks_of(h: u64) -> bool {
 /// as the grid has no materials.
 const VOXEL_WALKS: &[u64] = &[
     0xf607_780a_a8e5_02d0, // CS_IrradianceCache_ShadowTrace_WithFar
-    0xa1b2_0bc4_7e3c_9597, // CS_RTDistantShadowTrace32_Tiled
-    0x1782_9ac7_1aab_4e8d, // CS_RTDistantShadowTraceTemporalUpsample4X32_Tiled
-    0xe8c9_6235_8d86_2e3f, // CS_RTDistantShadowTraceLeakPlug32_Tiled
-    0xafee_a48b_bb99_13ad, // CS_RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled
+    // Deshabilitados temporalmente: trazos de sombra lejana (>1000 m) que pueden leer nodos no listos.
+    // 0xa1b2_0bc4_7e3c_9597, // CS_RTDistantShadowTrace32_Tiled
+    // 0x1782_9ac7_1aab_4e8d, // CS_RTDistantShadowTraceTemporalUpsample4X32_Tiled
+    // 0xe8c9_6235_8d86_2e3f, // CS_RTDistantShadowTraceLeakPlug32_Tiled
+    // 0xafee_a48b_bb99_13ad, // CS_RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled
     0x32ed_072b_9f84_5048, // CS_LaserLightShadowRaytracing
 ];
 
